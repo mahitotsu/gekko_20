@@ -1,0 +1,142 @@
+/** 段階 0 の自動確認。仮想のパスキーを使い、接続 → 振込の準備 → 承認 を実際の AWS に対して通す */
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { chromium } from '@playwright/test';
+
+const out = JSON.parse(await readFile(new URL('../infra/outputs.json', import.meta.url), 'utf8')).GekkoBank;
+const { ConnectorUrl: MCP, AuthUrl: AUTH, McpDirectUrl: DIRECT, GatewayDirectUrl: GATEWAY } = out;
+const REDIRECT = 'http://127.0.0.1:8976/callback';
+const ok = (name, detail = '') => console.log(`OK  ${name}${detail ? `: ${detail}` : ''}`);
+
+let id = 0;
+async function rpc(url, token, method, params = {}, version = '2025-11-25') {
+  const modern = version === '2026-07-28';
+  const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': version };
+  if (token) headers.authorization = `Bearer ${token}`;
+  if (modern) {
+    headers['mcp-method'] = method;
+    const name = params.name ?? params.uri;
+    if (name) headers['mcp-name'] = name;
+    params = { ...params, _meta: { 'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientInfo': { name: 'e2e', version: '0' }, 'io.modelcontextprotocol/clientCapabilities': {} } };
+  }
+  const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) });
+  const text = await res.text();
+  const data = text.startsWith('{') ? text : text.split('\n').filter((l) => l.startsWith('data:')).at(-1)?.slice(5);
+  let body; try { body = JSON.parse(data); } catch { body = text; }
+  return { status: res.status, headers: res.headers, body };
+}
+
+// 1. 未ログインの応答と、認証サーバーの案内
+const anon = await rpc(MCP, undefined, 'tools/list');
+assert.equal(anon.status, 401);
+const prmUrl = anon.headers.get('www-authenticate').match(/resource_metadata="([^"]+)"/)[1];
+const prm = await (await fetch(prmUrl)).json();
+assert.equal(prm.resource, MCP);
+assert.deepEqual(prm.authorization_servers, [AUTH]);
+ok('未ログインは 401、案内先を取得', JSON.stringify(prm));
+const as = await (await fetch(`${prm.authorization_servers[0].replace(/\/$/, '')}/.well-known/oauth-authorization-server`)).json();
+assert.equal(as.issuer, AUTH);
+assert.equal(as.client_id_metadata_document_supported, true);
+assert.ok(as.token_endpoint_auth_methods_supported.includes('none'));
+assert.ok(as.code_challenge_methods_supported.includes('S256'));
+ok('認証サーバーが Claude の接続条件を満たす');
+assert.equal((await rpc(DIRECT + 'mcp', undefined, 'tools/list')).status, 401);
+ok('Gateway を通さない直接の呼び出しも、トークンなしなら拒否');
+assert.equal((await rpc(GATEWAY, undefined, 'tools/list')).status, 401);
+ok('独自ドメインを通さない Gateway の呼び出しも、トークンなしなら拒否');
+
+const callback = createServer((_q, r) => r.end('done')).listen(8976, '127.0.0.1');
+const browser = await chromium.launch();
+async function person() {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  return page;
+}
+async function connect(page, button) {
+  const verifier = randomBytes(32).toString('base64url');
+  const q = new URLSearchParams({ client_id: 'gekko-e2e', response_type: 'code', redirect_uri: REDIRECT, scope: 'bank', resource: MCP, state: 's', code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' });
+  await page.goto(`${as.authorization_endpoint}?${q}`);
+  await page.click(button);
+  try { await page.waitForURL(`${REDIRECT}*`, { timeout: 15000 }); }
+  catch (e) { console.error('画面:', page.url(), await page.locator('body').innerText()); throw e; }
+  const cb = new URL(page.url()).searchParams;
+  assert.ok(cb.get('code'), cb.toString());
+  const token = async (body) => {
+    const r = await fetch(as.token_endpoint, { method: 'POST', body: new URLSearchParams({ client_id: 'gekko-e2e', ...body }) });
+    const j = await r.json(); assert.equal(r.status, 200, JSON.stringify(j)); return j;
+  };
+  const t = await token({ grant_type: 'authorization_code', code: cb.get('code'), redirect_uri: REDIRECT, code_verifier: verifier, resource: MCP });
+  assert.ok(t.refresh_token);
+  return (await token({ grant_type: 'refresh_token', refresh_token: t.refresh_token, resource: MCP })).access_token;
+}
+try {
+  const [hanako, taro] = await Promise.all([person(), person()]);
+  const [first, tokenT] = await Promise.all([connect(hanako, '#signup'), connect(taro, '#signup')]);
+  ok('口座開設、接続、トークンの更新');
+  await hanako.context().clearCookies();
+  const token = await connect(hanako, '#login');
+  const sub = (t) => JSON.parse(Buffer.from(t.split('.')[1], 'base64url')).sub;
+  assert.equal(sub(token), sub(first));
+  ok('2 回目は同じパスキーでログイン');
+
+  // 2. 画面のメタデータが Gateway を通って届くか
+  for (const v of ['2025-11-25', '2026-07-28']) {
+    const l = await rpc(MCP, token, 'tools/list', {}, v);
+    assert.equal(l.status, 200, JSON.stringify(l.body));
+    const tools = Object.fromEntries(l.body.result.tools.map((t) => [t.name, t]));
+    assert.equal(tools.prepare_transfer._meta.ui.resourceUri, 'ui://gekko/probe.html');
+    assert.deepEqual(tools.get_transfer_status._meta.ui.visibility, ['app']);
+    const r = await rpc(MCP, token, 'resources/read', { uri: 'ui://gekko/probe.html' }, v);
+    const c = r.body.result?.contents[0];
+    assert.equal(c?.mimeType, 'text/html;profile=mcp-app', JSON.stringify(r.body).slice(0, 400));
+    assert.deepEqual(c._meta.ui.csp.frameDomains, [AUTH]);
+    ok(`MCP ${v}: ツール名、_meta.ui、画面が欠けずに届く`, `${c.text.length} 文字`);
+  }
+  const d = await rpc(MCP, token, 'server/discover', {}, '2026-07-28');
+  assert.ok(d.body.result?.supportedVersions.includes('2026-07-28'), JSON.stringify(d.body));
+  ok('server/discover', d.body.result.supportedVersions.join(', '));
+
+  // 3. 承認
+  const call = async (t, name, args) => (await rpc(MCP, t, 'tools/call', { name, arguments: args })).body.result;
+  const tr = (await call(token, 'prepare_transfer', { payee: '星野 太郎', amount: 3000 })).structuredContent;
+  const status = async () => (await call(token, 'get_transfer_status', { id: tr.id })).structuredContent.status;
+  assert.equal(await status(), 'PENDING');
+  assert.equal((await call(tokenT, 'get_transfer_status', { id: tr.id })).isError, true);
+  ok('他人の振込は見えない');
+  const forged = await fetch(`${tr.approveUrl}/verify`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.ok(forged.status >= 400);
+  // ブラウザ側の絞り込みを外し、別人の署名を実際にサーバーへ送る
+  await taro.route('**/approve/*/options', async (r) => {
+    const res = await r.fetch(); const o = await res.json(); delete o.allowCredentials;
+    await r.fulfill({ response: res, json: o });
+  });
+  const rejected = taro.waitForResponse((r) => r.url().endsWith('/verify'));
+  await taro.goto(tr.approveUrl); await taro.click('#ok');
+  assert.equal((await rejected).status(), 403);
+  await taro.waitForFunction(() => document.querySelector('#msg').textContent !== '');
+  assert.equal(await status(), 'PENDING');
+  ok('署名なし、別人のパスキーでは承認されない', await taro.locator('#msg').innerText());
+  await hanako.goto(tr.approveUrl);
+  assert.match(await hanako.locator('section').innerText(), /3,000円[\s\S]*星野 太郎/);
+  await hanako.click('#ok'); await hanako.getByText('承認しました').waitFor();
+  assert.equal(await status(), 'APPROVED');
+  assert.ok(await hanako.getByRole('button', { name: 'このタブを閉じる' }).isVisible());
+  assert.equal((await hanako.goto(tr.approveUrl)).status(), 409);
+  ok('本人のパスキーで承認され、2 回目は使えない');
+  // claude.ai と同じく、リンクから新しいタブで開いて閉じる
+  const t2 = (await call(token, 'prepare_transfer', { payee: '星野 太郎', amount: 100 })).structuredContent;
+  const opener = await hanako.context().newPage();
+  await opener.goto(`${AUTH}/embed-probe`);
+  const [tab] = await Promise.all([opener.waitForEvent('popup'), opener.evaluate((u) => { window.open(u, '_blank'); }, t2.approveUrl)]);
+  const closed = tab.waitForEvent('close');
+  await tab.getByRole('button', { name: '承認せずに閉じる' }).click();
+  await closed;
+  assert.equal((await call(token, 'get_transfer_status', { id: t2.id })).structuredContent.status, 'PENDING');
+  ok('承認せずに閉じられ、振込は承認待ちのまま');
+  console.log('すべて成功');
+} finally { await browser.close(); callback.close(); }

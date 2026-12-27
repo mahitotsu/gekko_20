@@ -1,0 +1,40 @@
+{
+  "name": "gekko-bank",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*",
+    "infra"
+  ],
+  "scripts": {
+    "build:ui": "node apps/bank-ui/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "synth": "npm run build:ui && cd infra && cdk synth -q",
+    "deploy": "npm run build:ui && cd infra && cdk deploy --all --require-approval never --outputs-file outputs.json",
+    "e2e": "node scripts/e2e.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1197.0",
+    "@aws-sdk/lib-dynamodb": "^3.1197.0",
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@modelcontextprotocol/core": "^2.6.0",
+    "@modelcontextprotocol/ext-apps": "^2.2.0",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@simplewebauthn/browser": "^14.2.0",
+    "@simplewebauthn/server": "^14.2.1",
+    "aws-cdk-lib": "^2.279.0",
+    "constructs": "^10.8.1",
+    "jose": "^6.3.1",
+    "oidc-provider": "^9.16.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "@types/oidc-provider": "^9.16.1",
+    "aws-cdk": "^2.1152.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  }
+}

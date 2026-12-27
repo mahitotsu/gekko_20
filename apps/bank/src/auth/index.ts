@@ -1,0 +1,138 @@
+import { randomUUID } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type Provider from 'oidc-provider';
+import { challengeOf, getApproval, markApproved, statusOf } from '../lib/approvals.ts';
+import { env, now } from '../lib/db.ts';
+import { nodeBridge, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
+import { approvePage, embedPage, loginPage, messagePage } from '../pages/pages.ts';
+import { authenticationOptions, finishRegistration, registrationOptions, verifyPasskey } from './passkey.ts';
+import { bankResource, createProvider } from './provider.ts';
+import { putChallenge, takeChallenge } from './store.ts';
+import logoSvg from '../../dist/logo.svg.txt';
+import webauthnJs from '../../dist/webauthn.js.txt';
+
+class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
+
+const CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'";
+const html = (res: ServerResponse, body: string, status = 200, frame = "'none'") => {
+  res.writeHead(status, {
+    'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+    'content-security-policy': `${CSP}; frame-ancestors ${frame}`,
+  }).end(body);
+};
+const json = (res: ServerResponse, body: unknown, status = 200) =>
+  void res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body));
+
+async function readJson(req: IncomingMessage): Promise<any> {
+  if (!req.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'JSON で送ってください');
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  return JSON.parse(Buffer.concat(chunks).toString() || '{}');
+}
+
+async function completeLogin(provider: Provider, req: IncomingMessage, res: ServerResponse, userId: string) {
+  const { params } = await provider.interactionDetails(req, res);
+  const grant = new provider.Grant({ accountId: userId, clientId: params.client_id as string });
+  grant.addOIDCScope('openid offline_access');
+  grant.addResourceScope(bankResource, 'bank');
+  const grantId = await grant.save();
+  return provider.interactionResult(req, res, {
+    login: { accountId: userId, amr: ['hwk', 'user'] }, consent: { grantId },
+  }, { mergeWithLastSubmission: false });
+}
+
+async function route(provider: Provider, host: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const path = new URL(req.url!, `https://${host}`).pathname;
+  const get = req.method === 'GET';
+  const post = req.method === 'POST';
+
+  if (get && path === '/assets/webauthn.js') {
+    return void res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=3600' }).end(webauthnJs);
+  }
+
+  if (get && path === '/assets/logo.svg') {
+    return void res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=3600' }).end(logoSvg);
+  }
+
+  // 接続の案内（RFC 9728）。authorization_servers は発行者と一致させる
+  if (get && path === `/.well-known/oauth-protected-resource${new URL(bankResource).pathname}`) {
+    return json(res, { resource: bankResource, authorization_servers: [`https://${host}`], scopes_supported: ['bank'], bearer_methods_supported: ['header'] });
+  }
+
+  const i = path.match(/^\/interaction\/([\w-]+)(?:\/(login|signup)\/(options|verify))?$/);
+  if (i) {
+    const [, uid, kind, step] = i;
+    // Cookie と URL の組が正しいときだけ進む
+    const details = await provider.interactionDetails(req, res).catch(() => { throw new HttpError(400, '接続の手続きが期限切れです。Claude からやり直してください。'); });
+    if (details.uid !== uid) throw new HttpError(400, '接続の手続きが一致しません。');
+    if (get && !kind) {
+      const client = await provider.Client.find(details.params.client_id as string);
+      return html(res, loginPage(uid!, client?.clientName ?? 'テスト用クライアント'));
+    }
+    if (post && step === 'options') {
+      await readJson(req);
+      if (kind === 'signup') {
+        const userId = randomUUID();
+        const o = await registrationOptions(host, userId);
+        await putChallenge(`signup#${uid}`, { challenge: o.challenge, userId });
+        return json(res, o);
+      }
+      const o = await authenticationOptions(host);
+      await putChallenge(`login#${uid}`, { challenge: o.challenge });
+      return json(res, o);
+    }
+    if (post && step === 'verify') {
+      const body = await readJson(req);
+      const c = await takeChallenge(`${kind}#${uid}`);
+      if (!c) throw new HttpError(400, '時間切れです。もう一度お試しください。');
+      let userId: string;
+      if (kind === 'signup') {
+        userId = c.userId!;
+        await finishRegistration(host, userId, c.challenge, body);
+      } else userId = await verifyPasskey(host, c.challenge, body);
+      return json(res, { next: await completeLogin(provider, req, res, userId) });
+    }
+  }
+
+  const a = path.match(/^\/approve\/([\w-]{20,64})(?:\/(options|verify))?$/);
+  if (a) {
+    const [, id, step] = a;
+    const approval = await getApproval(id!);
+    if (!approval) throw new HttpError(404, 'この承認は見つかりません。');
+    const status = statusOf(approval);
+    if (status !== 'PENDING') throw new HttpError(409, status === 'APPROVED' ? 'この振込は承認済みです。' : '期限が切れました。Claude からやり直してください。');
+    if (get && !step) return html(res, approvePage(id!, approval.payee, approval.amount, Math.ceil((approval.expiresAt - now()) / 60)));
+    if (post && step === 'options') {
+      await readJson(req);
+      return json(res, await authenticationOptions(host, challengeOf(approval), approval.owner));
+    }
+    if (post && step === 'verify') {
+      const userId = await verifyPasskey(host, challengeOf(approval), await readJson(req));
+      if (userId !== approval.owner) throw new HttpError(403, '口座の持ち主のパスキーではありません。');
+      if (!(await markApproved(approval))) throw new HttpError(409, 'この承認はもう使えません。');
+      return json(res, { ok: true });
+    }
+  }
+
+  if (get && path === '/embed-probe') return html(res, embedPage(), 200, 'https:');
+  if (post && path === '/embed-probe/options') { await readJson(req); return json(res, await authenticationOptions(host)); }
+
+  await provider.callback()(req, res);
+}
+
+let bridge: Promise<(e: UrlEvent) => Promise<UrlResult>> | undefined;
+export const handler = async (event: UrlEvent): Promise<UrlResult> => {
+  const host = env('PUBLIC_HOST');
+  bridge ??= createProvider(`https://${host}`).then((provider) =>
+    nodeBridge(host, (req, res) => {
+      route(provider, host, req, res).catch((e) => {
+        const status = e instanceof HttpError ? e.status : 400;
+        if (!(e instanceof HttpError)) console.error('request failed', e);
+        const text = e instanceof HttpError ? e.message : '処理できませんでした。';
+        if (res.headersSent) return void res.end();
+        return req.method === 'GET' ? html(res, messagePage('確認できませんでした', text), status) : json(res, { error: text }, status);
+      });
+    }));
+  bridge.catch(() => { bridge = undefined; });
+  return (await bridge)(event);
+};
