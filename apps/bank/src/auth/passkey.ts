@@ -8,7 +8,7 @@ const RP_NAME = 'ゲッコー銀行（ダミー）';
 
 export const registrationOptions = (rpID: string, userId: string, name: string) =>
   generateRegistrationOptions({
-    rpName: RP_NAME, rpID, userID: new TextEncoder().encode(userId), userName: `${name}（ダミー）`, attestationType: 'none',
+    rpName: RP_NAME, rpID, userID: new TextEncoder().encode(userId), userName: name, userDisplayName: name, attestationType: 'none',
     authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
   });
 

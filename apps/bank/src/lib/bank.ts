@@ -15,9 +15,18 @@ export interface Person { name: string; kana: string; birthday: string; address:
 export interface Account {
   userId: string; accountId: string; number: string; status: 'OPENING' | 'OPEN'; openedOn: string; openedAt: string;
   person: Person; declaration: Declaration;
+  /** 試験する人が決めた名前。この項目ができる前の口座にはない */
+  testName?: string;
+}
+export class NameTakenError extends Error {
+  constructor(name: string) {
+    super(`「${name}」の口座はすでにあります。ご自分の口座なら、ログインに戻ってパスキーで接続してください。違うなら、別の名前にしてください。`);
+    this.name = 'NameTakenError';
+  }
 }
 
 const accountKey = (userId: string) => ({ pk: `USER#${userId}`, sk: 'ACCOUNT' });
+const nameKey = (name: string) => ({ pk: `TESTNAME#${name}`, sk: 'META' });
 const balanceKey = (accountId: string) => ({ pk: `ACCT#${accountId}`, sk: 'BALANCE' });
 const journalKey = (id: string) => ({ pk: `JOURNAL#${id}`, sk: 'META' });
 
@@ -91,25 +100,36 @@ async function alreadyPosted(journals: Journal[]): Promise<boolean | undefined> 
   throw new LedgerError('DUPLICATE_MISMATCH', '同じ ID で中身の違う取引が、すでにあります');
 }
 
+/** ほかの人が使っている名前なら失敗する */
+export async function assertNameFree(name: string, userId: string): Promise<void> {
+  const r = await db.send(new GetCommand({ TableName: T(), Key: nameKey(name), ConsistentRead: true }));
+  if (r.Item && r.Item.userId !== userId) throw new NameTakenError(name);
+}
+
 /** 口座を開き、見本の明細を入れる。途中で止まっても、もう一度呼べば続きから終わらせる */
-export async function openAccount(userId: string, person: Person, declaration: Declaration): Promise<Account> {
+export async function openAccount(userId: string, person: Person, declaration: Declaration, testName: string): Promise<Account> {
   let a = await readAccount(userId);
   for (let attempt = 0; !a; attempt++) {
     const accountId = randomUUID();
     const number = String(randomInt(1_000_000, 10_000_000));
-    const item: Account = { userId, accountId, number, status: 'OPENING', openedOn: todayJst(), openedAt: nowJst(), person, declaration };
+    const item: Account = { userId, accountId, number, status: 'OPENING', openedOn: todayJst(), openedAt: nowJst(), person, declaration, testName };
     const fresh = { TableName: T(), ConditionExpression: 'attribute_not_exists(pk)' };
     try {
       await db.send(new TransactWriteCommand({ TransactItems: [
         { Put: { ...fresh, Item: { ...accountKey(userId), ...item } } },
         { Put: { ...fresh, Item: { pk: `ACCTNO#${number}`, sk: 'META', userId, accountId } } },
         { Put: { ...fresh, Item: { ...balanceKey(accountId), balance: 0, version: 0 } } },
+        { Put: {
+          TableName: T(), Item: { ...nameKey(testName), userId, accountId },
+          ConditionExpression: 'attribute_not_exists(pk) OR userId = :u', ExpressionAttributeValues: { ':u': userId },
+        } },
       ] }));
       a = item;
     } catch (e) {
-      // 同時に開設されたか、口座番号が重なった。読み直してからやり直す
+      // 同時に開設されたか、口座番号か名前が重なった。読み直してからやり直す
       if ((e as Error).name !== 'TransactionCanceledException' || attempt >= 5) throw e;
       a = await readAccount(userId);
+      if (!a) await assertNameFree(testName, userId);
     }
   }
   if (a.status === 'OPEN') return a;

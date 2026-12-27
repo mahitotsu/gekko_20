@@ -124,7 +124,7 @@ export async function takeChallenge(id: string): Promise<{ challenge: string; us
 }
 
 /** 口座開設の途中の状態。接続の手続き 1 回ごとに持つ */
-export interface Opening { userId: string; hasPasskey: boolean; declaration?: Declaration; identified?: boolean }
+export interface Opening { userId: string; hasPasskey: boolean; declaration?: Declaration; testName?: string; identified?: boolean }
 const openingKey = (uid: string) => ({ pk: `OPENING#${uid}`, sk: 'META' });
 export async function putOpening(uid: string, o: Opening) {
   await db.send(new PutCommand({ TableName: T(), Item: { ...openingKey(uid), ...o, ttl: now() + 900 } }));

@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type Provider from 'oidc-provider';
 import { challengeOf, getApproval, markApproved, statusOf } from '../lib/approvals.ts';
-import { accountOf, openAccount } from '../lib/bank.ts';
+import { NameTakenError, accountOf, assertNameFree, openAccount } from '../lib/bank.ts';
 import { env, now } from '../lib/db.ts';
 import { nodeBridge, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
-import { parseDeclaration, readIcChip } from '../lib/opening.ts';
+import { parseDeclaration, parseTestName, readIcChip } from '../lib/opening.ts';
 import { approvePage, embedPage, loginPage, messagePage, openPage } from '../pages/pages.ts';
 import { authenticationOptions, finishRegistration, registrationOptions, verifyPasskey } from './passkey.ts';
 import { bankResource, createProvider } from './provider.ts';
@@ -67,12 +67,16 @@ async function open(provider: Provider, host: string, uid: string, step: string,
   const body = await readJson(req);
   const o = await getOpening(uid);
   if (step === 'declare') {
+    const name = parseTestName(body?.testName);
+    if (typeof name === 'string') throw new HttpError(400, name);
     const declaration = parseDeclaration(body);
     if (typeof declaration === 'string') throw new HttpError(400, declaration);
-    await putOpening(uid, { userId: o?.userId ?? randomUUID(), hasPasskey: o?.hasPasskey ?? false, declaration });
-    return json(res, { ok: true });
+    const userId = o?.userId ?? randomUUID();
+    await assertNameFree(name.testName, userId);
+    await putOpening(uid, { userId, hasPasskey: o?.hasPasskey ?? false, declaration, ...name });
+    return json(res, name);
   }
-  if (!o?.declaration) throw new HttpError(409, '先に、取引の目的とご職業を申告してください。');
+  if (!o?.declaration || !o.testName) throw new HttpError(409, '先に、取引の目的とご職業を申告してください。');
   const person = readIcChip(o.userId);
   if (step === 'identify') {
     await putOpening(uid, { ...o, identified: true });
@@ -80,9 +84,11 @@ async function open(provider: Provider, host: string, uid: string, step: string,
   }
   if (!o.identified) throw new HttpError(409, '先に、本人確認を済ませてください。');
   if (step === 'options') {
+    // 申告の後に、ほかの人が同じ名前で開設したときは、パスキーを作る前に止める
+    await assertNameFree(o.testName, o.userId);
     // 前の試みで登録まで済んでいれば、登録を省いて開設に進ませる
     if (o.hasPasskey) return json(res, { registered: true });
-    const r = await registrationOptions(host, o.userId, person.name);
+    const r = await registrationOptions(host, o.userId, `${o.testName}（${person.name}・ダミー）`);
     await putChallenge(`open#${uid}`, { challenge: r.challenge, userId: o.userId });
     return json(res, r);
   }
@@ -93,7 +99,7 @@ async function open(provider: Provider, host: string, uid: string, step: string,
     // この後で止まっても、登録したパスキーで続きから開設できるようにする
     await putOpening(uid, { ...o, hasPasskey: true });
   }
-  await openAccount(o.userId, person, o.declaration);
+  await openAccount(o.userId, person, o.declaration, o.testName);
   return json(res, { next: await completeLogin(provider, req, res, o.userId) });
 }
 
@@ -160,6 +166,7 @@ export const handler = async (event: UrlEvent): Promise<UrlResult> => {
   bridge ??= createProvider(`https://${host}`).then((provider) =>
     nodeBridge(host, (req, res) => {
       route(provider, host, req, res).catch((e) => {
+        if (e instanceof NameTakenError) e = new HttpError(409, e.message);
         const status = e instanceof HttpError ? e.status : 400;
         if (!(e instanceof HttpError)) console.error('request failed', e);
         const text = e instanceof HttpError ? e.message : '処理できませんでした。';

@@ -113,6 +113,7 @@ export class BankStack extends Stack {
     new CfnOutput(this, 'AuthUrl', { value: issuer });
     new CfnOutput(this, 'GatewayDirectUrl', { value: `https://${gatewayHost}/bank/mcp` });
     new CfnOutput(this, 'BankTableName', { value: bankTable.tableName });
+    new CfnOutput(this, 'AuthTableName', { value: authTable.tableName });
     new CfnOutput(this, 'McpDirectUrl', { value: mcpUrl.url });
   }
 }

@@ -3,7 +3,7 @@ import { CreateTableCommand } from '@aws-sdk/client-dynamodb';
 import { ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { customer, type Journal } from '@gekko/core';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { accountOf, balanceOf, linesOf, openAccount, post } from './bank.ts';
+import { NameTakenError, accountOf, assertNameFree, balanceOf, linesOf, openAccount, post } from './bank.ts';
 import { db } from './db.ts';
 
 const person = { name: '月光 花子', kana: 'ゲッコウ ハナコ', birthday: '1990-04-01', address: '月見市' };
@@ -47,7 +47,7 @@ async function audit() {
 
 describe('口座と台帳', () => {
   it('同時に 5 回開設しても口座は 1 つで、3 か月分の明細がそろう', async () => {
-    const rs = await Promise.all(Array.from({ length: 5 }, () => openAccount('u1', person, decl)));
+    const rs = await Promise.all(Array.from({ length: 5 }, () => openAccount('u1', person, decl, 'name-u1')));
     expect(new Set(rs.map((r) => r.accountId)).size).toBe(1);
     const a = (await accountOf('u1'))!;
     const lines = await linesOf(a.accountId, '2000-01-01', '2099-12-31');
@@ -56,7 +56,7 @@ describe('口座と台帳', () => {
     await audit();
   });
   it('同じ依頼を同時に 10 回送っても、記録は 1 回だけ。残高を使い切った後の再送も成功扱いになる', async () => {
-    const a = await openAccount('u2', person, decl);
+    const a = await openAccount('u2', person, decl, 'name-u2');
     const all = await balanceOf(a.accountId);
     const j = move('same', customer(a.accountId), 'ext:x', all);
     const rs = await Promise.all(Array.from({ length: 10 }, () => post([j])));
@@ -67,7 +67,7 @@ describe('口座と台帳', () => {
     await audit();
   });
   it('同時に出金しても残高は負にならない。口座間の移動で合計は変わらない', async () => {
-    const [a, b] = await Promise.all([openAccount('u3', person, decl), openAccount('u4', person, decl)]);
+    const [a, b] = await Promise.all([openAccount('u3', person, decl, 'name-u3'), openAccount('u4', person, decl, 'name-u4')]);
     const before = await balanceOf(a.accountId);
     const total = before + await balanceOf(b.accountId);
     const amount = Math.floor(before / 3) + 1; // 2 回までしか足りない
@@ -77,8 +77,20 @@ describe('口座と台帳', () => {
     expect(await balanceOf(a.accountId) + await balanceOf(b.accountId)).toBe(total);
     await audit();
   });
+  it('同じ名前で同時に開設しても、口座を持てるのは 1 人だけ。同じ人の再試行は通る', async () => {
+    const users = Array.from({ length: 5 }, (_, i) => `same${i}`);
+    const rs = await Promise.allSettled(users.map((u) => openAccount(u, person, decl, 'same-name')));
+    expect(rs.filter((r) => r.status === 'fulfilled').length).toBe(1);
+    for (const r of rs) if (r.status === 'rejected') expect(r.reason).toBeInstanceOf(NameTakenError);
+    const winner = users[rs.findIndex((r) => r.status === 'fulfilled')]!;
+    expect((await openAccount(winner, person, decl, 'same-name')).testName).toBe('same-name');
+    await assertNameFree('same-name', winner);
+    await expect(assertNameFree('same-name', 'other')).rejects.toBeInstanceOf(NameTakenError);
+    for (const u of users) expect(!!(await accountOf(u))).toBe(u === winner);
+    await audit();
+  });
   it('期間の両端を含み、件数の上限と新しい順を守る', async () => {
-    const a = await openAccount('u5', person, decl);
+    const a = await openAccount('u5', person, decl, 'name-u5');
     const all = await linesOf(a.accountId, '2000-01-01', '2099-12-31');
     const day = all[10]!.at.slice(0, 10);
     expect(await linesOf(a.accountId, day, day)).toEqual(all.filter((l) => l.at.startsWith(day)));

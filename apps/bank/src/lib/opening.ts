@@ -16,6 +16,12 @@ const PEOPLE: Person[] = [
 /** 同じ利用者なら、読み取り結果はいつも同じ人物になる */
 export const readIcChip = (userId: string): Person => PEOPLE[createHash('sha256').update(userId).digest()[0]! % PEOPLE.length]!;
 
+/** 試験する人を見分けるための名前。実際の銀行にはない項目で、これだけではログインできない */
+export function parseTestName(v: unknown): { testName: string } | string {
+  const testName = typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase() : '';
+  return /^[a-z0-9-]{3,20}$/.test(testName) ? { testName } : '試験用の名前を、半角の英数字とハイフンで 3〜20 文字にしてください。';
+}
+
 /** 申告の内容を確かめる。直してほしい点があれば文章で返す */
 export function parseDeclaration(b: any): Declaration | string {
   if (!PURPOSES.includes(b?.purpose)) return '取引の目的を選んでください。';

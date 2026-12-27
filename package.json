@@ -13,7 +13,8 @@
     "test": "scripts/test.sh",
     "synth": "npm run build:ui && cd infra && cdk synth -q",
     "deploy": "npm run build:ui && cd infra && cdk deploy --all --require-approval never --outputs-file outputs.json",
-    "e2e": "node scripts/e2e.mjs"
+    "e2e": "node scripts/e2e.mjs",
+    "accounts": "node scripts/accounts.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1197.0",
