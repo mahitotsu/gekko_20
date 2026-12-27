@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type Provider from 'oidc-provider';
 import { challengeOf, getApproval, markApproved, statusOf } from '../lib/approvals.ts';
+import { accountOf, openAccount } from '../lib/bank.ts';
 import { env, now } from '../lib/db.ts';
 import { nodeBridge, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
-import { approvePage, embedPage, loginPage, messagePage } from '../pages/pages.ts';
+import { parseDeclaration, readIcChip } from '../lib/opening.ts';
+import { approvePage, embedPage, loginPage, messagePage, openPage } from '../pages/pages.ts';
 import { authenticationOptions, finishRegistration, registrationOptions, verifyPasskey } from './passkey.ts';
 import { bankResource, createProvider } from './provider.ts';
-import { putChallenge, takeChallenge } from './store.ts';
+import { getOpening, putChallenge, putOpening, takeChallenge } from './store.ts';
 import logoSvg from '../../dist/logo.svg.txt';
 import webauthnJs from '../../dist/webauthn.js.txt';
 
@@ -41,6 +43,60 @@ async function completeLogin(provider: Provider, req: IncomingMessage, res: Serv
   }, { mergeWithLastSubmission: false });
 }
 
+async function login(provider: Provider, host: string, uid: string, step: string, req: IncomingMessage, res: ServerResponse) {
+  const body = await readJson(req);
+  if (step === 'options') {
+    const o = await authenticationOptions(host);
+    await putChallenge(`login#${uid}`, { challenge: o.challenge });
+    return json(res, o);
+  }
+  if (step !== 'verify') throw new HttpError(404, 'ページが見つかりません。');
+  const c = await takeChallenge(`login#${uid}`);
+  if (!c) throw new HttpError(400, '時間切れです。もう一度お試しください。');
+  const userId = await verifyPasskey(host, c.challenge, body);
+  // パスキーはあるが口座がない人は、そのまま口座開設に進む
+  if (!(await accountOf(userId))) {
+    await putOpening(uid, { userId, hasPasskey: true });
+    return json(res, { next: `/interaction/${uid}/open` });
+  }
+  return json(res, { next: await completeLogin(provider, req, res, userId) });
+}
+
+/** 口座開設。申告 → 本人確認（模擬） → パスキー の順に、サーバーが順番を守らせる */
+async function open(provider: Provider, host: string, uid: string, step: string, req: IncomingMessage, res: ServerResponse) {
+  const body = await readJson(req);
+  const o = await getOpening(uid);
+  if (step === 'declare') {
+    const declaration = parseDeclaration(body);
+    if (typeof declaration === 'string') throw new HttpError(400, declaration);
+    await putOpening(uid, { userId: o?.userId ?? randomUUID(), hasPasskey: o?.hasPasskey ?? false, declaration });
+    return json(res, { ok: true });
+  }
+  if (!o?.declaration) throw new HttpError(409, '先に、取引の目的とご職業を申告してください。');
+  const person = readIcChip(o.userId);
+  if (step === 'identify') {
+    await putOpening(uid, { ...o, identified: true });
+    return json(res, person);
+  }
+  if (!o.identified) throw new HttpError(409, '先に、本人確認を済ませてください。');
+  if (step === 'options') {
+    // 前の試みで登録まで済んでいれば、登録を省いて開設に進ませる
+    if (o.hasPasskey) return json(res, { registered: true });
+    const r = await registrationOptions(host, o.userId, person.name);
+    await putChallenge(`open#${uid}`, { challenge: r.challenge, userId: o.userId });
+    return json(res, r);
+  }
+  if (!o.hasPasskey) {
+    const c = await takeChallenge(`open#${uid}`);
+    if (!c || c.userId !== o.userId) throw new HttpError(400, '時間切れです。もう一度お試しください。');
+    await finishRegistration(host, o.userId, c.challenge, body);
+    // この後で止まっても、登録したパスキーで続きから開設できるようにする
+    await putOpening(uid, { ...o, hasPasskey: true });
+  }
+  await openAccount(o.userId, person, o.declaration);
+  return json(res, { next: await completeLogin(provider, req, res, o.userId) });
+}
+
 async function route(provider: Provider, host: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const path = new URL(req.url!, `https://${host}`).pathname;
   const get = req.method === 'GET';
@@ -59,39 +115,17 @@ async function route(provider: Provider, host: string, req: IncomingMessage, res
     return json(res, { resource: bankResource, authorization_servers: [`https://${host}`], scopes_supported: ['bank'], bearer_methods_supported: ['header'] });
   }
 
-  const i = path.match(/^\/interaction\/([\w-]+)(?:\/(login|signup)\/(options|verify))?$/);
+  const i = path.match(/^\/interaction\/([\w-]+)(?:\/(login|open)(?:\/(options|verify|declare|identify))?)?$/);
   if (i) {
-    const [, uid, kind, step] = i;
+    const [, uid, kind, step] = i as unknown as [string, string, string?, string?];
     // Cookie と URL の組が正しいときだけ進む
     const details = await provider.interactionDetails(req, res).catch(() => { throw new HttpError(400, '接続の手続きが期限切れです。Claude からやり直してください。'); });
     if (details.uid !== uid) throw new HttpError(400, '接続の手続きが一致しません。');
-    if (get && !kind) {
-      const client = await provider.Client.find(details.params.client_id as string);
-      return html(res, loginPage(uid!, client?.clientName ?? 'テスト用クライアント'));
-    }
-    if (post && step === 'options') {
-      await readJson(req);
-      if (kind === 'signup') {
-        const userId = randomUUID();
-        const o = await registrationOptions(host, userId);
-        await putChallenge(`signup#${uid}`, { challenge: o.challenge, userId });
-        return json(res, o);
-      }
-      const o = await authenticationOptions(host);
-      await putChallenge(`login#${uid}`, { challenge: o.challenge });
-      return json(res, o);
-    }
-    if (post && step === 'verify') {
-      const body = await readJson(req);
-      const c = await takeChallenge(`${kind}#${uid}`);
-      if (!c) throw new HttpError(400, '時間切れです。もう一度お試しください。');
-      let userId: string;
-      if (kind === 'signup') {
-        userId = c.userId!;
-        await finishRegistration(host, userId, c.challenge, body);
-      } else userId = await verifyPasskey(host, c.challenge, body);
-      return json(res, { next: await completeLogin(provider, req, res, userId) });
-    }
+    const client = async () => (await provider.Client.find(details.params.client_id as string))?.clientName ?? 'テスト用クライアント';
+    if (get && !kind) return html(res, loginPage(uid, await client()));
+    if (get && kind === 'open' && !step) return html(res, openPage(uid, await client(), (await getOpening(uid))?.hasPasskey ?? false));
+    if (post && kind === 'login' && step) return login(provider, host, uid, step, req, res);
+    if (post && kind === 'open' && step) return open(provider, host, uid, step, req, res);
   }
 
   const a = path.match(/^\/approve\/([\w-]{20,64})(?:\/(options|verify))?$/);

@@ -1,13 +1,16 @@
-/** 段階 0 の自動確認。仮想のパスキーを使い、接続 → 振込の準備 → 承認 を実際の AWS に対して通す */
+/** 公開した環境の通し試験。仮想のパスキーを使い、口座開設 → 残高・明細 → 振込の準備 → 承認 を実際の AWS に対して通す */
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { chromium } from '@playwright/test';
 
 const out = JSON.parse(await readFile(new URL('../infra/outputs.json', import.meta.url), 'utf8')).GekkoBank;
-const { ConnectorUrl: MCP, AuthUrl: AUTH, McpDirectUrl: DIRECT, GatewayDirectUrl: GATEWAY } = out;
+const { ConnectorUrl: MCP, AuthUrl: AUTH, McpDirectUrl: DIRECT, GatewayDirectUrl: GATEWAY, BankTableName: TABLE } = out;
 const REDIRECT = 'http://127.0.0.1:8976/callback';
+const db = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }));
 const ok = (name, detail = '') => console.log(`OK  ${name}${detail ? `: ${detail}` : ''}`);
 
 let id = 0;
@@ -57,11 +60,30 @@ async function person() {
   await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
   return page;
 }
-async function connect(page, button) {
+/** 口座開設の 3 段階。順番を飛ばした要求が拒否されることも確かめる */
+async function openAccount(page, registered = false) {
+  const skip = (step) => page.evaluate(async (u) => (await fetch(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, `${new URL(page.url()).pathname}/${step}`);
+  assert.deepEqual([await skip('identify'), await skip('options'), await skip('verify')], [409, 409, 409]);
+  await page.click('#s1 button');
+  await page.getByText('取引の目的を選んでください。').waitFor();
+  await page.selectOption('[name=purpose]', '生計費の決済');
+  await page.selectOption('[name=occupation]', '会社員・団体職員');
+  await page.check('[name=notPep]');
+  await page.click('#s1 button');
+  await page.locator('#s2').waitFor();
+  assert.deepEqual([await skip('options'), await skip('verify')], [409, 409]);
+  await page.click('#ic');
+  await page.locator('#s3').waitFor();
+  assert.equal(await page.locator('#finish').innerText(), registered ? '口座を開設して接続' : 'パスキーを登録して口座を開設');
+  await page.click('#finish');
+}
+async function connect(page, how) {
   const verifier = randomBytes(32).toString('base64url');
   const q = new URLSearchParams({ client_id: 'gekko-e2e', response_type: 'code', redirect_uri: REDIRECT, scope: 'bank', resource: MCP, state: 's', code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' });
   await page.goto(`${as.authorization_endpoint}?${q}`);
-  await page.click(button);
+  if (how === 'open') { await page.click('#open'); await page.waitForURL('**/open'); await openAccount(page); }
+  else await page.click('#login');
+  if (how === 'login-open') { await page.waitForURL('**/open'); await openAccount(page, true); }
   try { await page.waitForURL(`${REDIRECT}*`, { timeout: 15000 }); }
   catch (e) { console.error('画面:', page.url(), await page.locator('body').innerText()); throw e; }
   const cb = new URL(page.url()).searchParams;
@@ -76,10 +98,10 @@ async function connect(page, button) {
 }
 try {
   const [hanako, taro] = await Promise.all([person(), person()]);
-  const [first, tokenT] = await Promise.all([connect(hanako, '#signup'), connect(taro, '#signup')]);
-  ok('口座開設、接続、トークンの更新');
+  const [first, tokenT] = await Promise.all([connect(hanako, 'open'), connect(taro, 'open')]);
+  ok('口座開設（申告、模擬の本人確認、パスキー）、接続、トークンの更新。順番を飛ばすと拒否');
   await hanako.context().clearCookies();
-  const token = await connect(hanako, '#login');
+  const token = await connect(hanako, 'login');
   const sub = (t) => JSON.parse(Buffer.from(t.split('.')[1], 'base64url')).sub;
   assert.equal(sub(token), sub(first));
   ok('2 回目は同じパスキーでログイン');
@@ -89,6 +111,14 @@ try {
     const l = await rpc(MCP, token, 'tools/list', {}, v);
     assert.equal(l.status, 200, JSON.stringify(l.body));
     const tools = Object.fromEntries(l.body.result.tools.map((t) => [t.name, t]));
+    assert.deepEqual(Object.keys(tools).sort(), ['get_balance', 'get_transfer_status', 'list_transactions', 'prepare_transfer']);
+    for (const [name, uri] of [['get_balance', 'ui://gekko/balance.html'], ['list_transactions', 'ui://gekko/transactions.html']]) {
+      assert.equal(tools[name]._meta.ui.resourceUri, uri);
+      assert.equal(tools[name].annotations.readOnlyHint, true);
+      const page = (await rpc(MCP, token, 'resources/read', { uri }, v)).body.result?.contents[0];
+      assert.equal(page?.mimeType, 'text/html;profile=mcp-app');
+      assert.match(page.text, /ゲッコー銀行（ダミー）/);
+    }
     assert.equal(tools.prepare_transfer._meta.ui.resourceUri, 'ui://gekko/probe.html');
     assert.deepEqual(tools.get_transfer_status._meta.ui.visibility, ['app']);
     const r = await rpc(MCP, token, 'resources/read', { uri: 'ui://gekko/probe.html' }, v);
@@ -99,10 +129,39 @@ try {
   }
   const d = await rpc(MCP, token, 'server/discover', {}, '2026-07-28');
   assert.ok(d.body.result?.supportedVersions.includes('2026-07-28'), JSON.stringify(d.body));
-  ok('server/discover', d.body.result.supportedVersions.join(', '));
+  assert.equal(d.body.result.capabilities.tools.listChanged, false);
+  const listen = await rpc(MCP, token, 'subscriptions/listen', { notifications: { toolsListChanged: true } }, '2026-07-28');
+  assert.equal(listen.status, 200, JSON.stringify(listen.body));
+  assert.match(listen.body.error?.message ?? '', /limit/i);
+  ok('server/discover。購読は、待たせずに断る', d.body.result.supportedVersions.join(', '));
 
-  // 3. 承認
+  // 3. 残高と明細
   const call = async (t, name, args) => (await rpc(MCP, t, 'tools/call', { name, arguments: args })).body.result;
+  const account = async (t) => {
+    const b = await call(t, 'get_balance', {});
+    const newest = await call(t, 'list_transactions', {});
+    const months = newest.structuredContent.months;
+    const all = await Promise.all(months.map((month) => call(t, 'list_transactions', { month })));
+    return { b: b.structuredContent, text: JSON.stringify([b, newest, all]), months, lines: all.reverse().flatMap((x) => x.structuredContent.lines) };
+  };
+  const [h, o] = await Promise.all([account(token), account(tokenT)]);
+  for (const [a, t] of [[h, token], [o, tokenT]]) {
+    const { Item: secret } = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${sub(t)}`, sk: 'ACCOUNT' } }));
+    for (const x of [secret.number, secret.accountId, secret.person.name, secret.person.address]) assert.ok(x && !a.text.includes(x), x);
+    assert.equal(a.b.last4, secret.number.slice(-4));
+    assert.equal(a.months.length, 4);
+    assert.ok(a.lines.length > 50, `${a.lines.length} 件`);
+    assert.equal(a.lines.reduce((s, l) => s + l.amount, 0), a.b.balance);
+    assert.equal(a.lines[0].balance, a.b.balance);
+  }
+  assert.notDeepEqual(h.lines, o.lines);
+  ok('残高と明細の合計が一致。氏名、住所、口座番号の全桁は返らない', `${h.lines.length} 件、末尾 ${h.b.last4} と ${o.b.last4}`);
+  const out1 = (await call(token, 'list_transactions', { month: h.months[1], direction: 'out' })).structuredContent.lines;
+  assert.ok(out1.length && out1.every((l) => l.amount < 0));
+  assert.equal((await call(token, 'list_transactions', { month: '2020-01' })).isError, true);
+  ok('出金だけの絞り込みと、範囲外の月の拒否');
+
+  // 4. 承認
   const tr = (await call(token, 'prepare_transfer', { payee: '星野 太郎', amount: 3000 })).structuredContent;
   const status = async () => (await call(token, 'get_transfer_status', { id: tr.id })).structuredContent.status;
   assert.equal(await status(), 'PENDING');
@@ -122,7 +181,7 @@ try {
   assert.equal(await status(), 'PENDING');
   ok('署名なし、別人のパスキーでは承認されない', await taro.locator('#msg').innerText());
   await hanako.goto(tr.approveUrl);
-  assert.match(await hanako.locator('section').innerText(), /3,000円[\s\S]*星野 太郎/);
+  assert.match(await hanako.locator('section').innerText(), /星野 太郎[\s\S]*3,000円/);
   await hanako.click('#ok'); await hanako.getByText('承認しました').waitFor();
   assert.equal(await status(), 'APPROVED');
   assert.ok(await hanako.getByRole('button', { name: 'このタブを閉じる' }).isVisible());
@@ -138,5 +197,16 @@ try {
   await closed;
   assert.equal((await call(token, 'get_transfer_status', { id: t2.id })).structuredContent.status, 'PENDING');
   ok('承認せずに閉じられ、振込は承認待ちのまま');
+
+  // 5. 段階 0 でパスキーだけを登録した人。この試験で作った口座の記録を消して、同じ状態を作る
+  await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `USER#${sub(tokenT)}`, sk: 'ACCOUNT' } }));
+  const none = await call(tokenT, 'get_balance', {});
+  assert.equal(none.isError, true);
+  assert.match(none.content[0].text, /もう一度接続/);
+  await taro.context().clearCookies();
+  const again = await connect(taro, 'login-open');
+  assert.equal(sub(again), sub(tokenT));
+  assert.ok((await call(again, 'get_balance', {})).structuredContent.balance > 0);
+  ok('口座のない登録済みの人は、案内に従ってつなぎ直すと口座を開設できる');
   console.log('すべて成功');
 } finally { await browser.close(); callback.close(); }

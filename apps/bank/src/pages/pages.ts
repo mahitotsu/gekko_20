@@ -1,3 +1,4 @@
+import { OCCUPATIONS, PURPOSES } from '../lib/opening.ts';
 import theme from '../../dist/theme.css.txt';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -9,10 +10,15 @@ const layout = (title: string, body: string) => `<!doctype html>
 ${theme}
 body{background:var(--page)}main{max-width:32rem;margin:0 auto;background:var(--bg)}
 .note{padding:.7rem 1.25rem;background:var(--sand);font-size:.875rem}
-section{padding:1.25rem}section+section{background:var(--page)}
-h1{font-size:1.25rem;line-height:1.4;margin:0 0 .5rem}p{margin:0 0 .75rem}.hero-num{margin:0 0 .75rem}
-dl{display:grid;grid-template-columns:auto 1fr;gap:.25rem 1rem;margin:0 0 1rem}dt{color:var(--soft)}dd{margin:0;text-align:right;overflow-wrap:anywhere}
-section button{width:100%;min-height:48px}section button+button{margin-top:.75rem}#msg{margin:0;padding:.7rem 1.25rem;background:var(--warn)}#msg:empty{display:none}
+section{padding:1.5rem 1.25rem}section+section{border-top:1px solid var(--rule)}
+h1{font-size:1.375rem;line-height:1.4;margin:0 0 .75rem}h1:focus{outline:0}p{margin:0 0 1rem}.step{margin:0 0 .25rem;color:var(--soft);font-size:.875rem}
+.sum{margin:0 0 1rem;padding:1rem 1.25rem;border:1px solid var(--rule);border-radius:var(--r);background:var(--page)}
+.sum .to{font-size:1.25rem;font-weight:700;overflow-wrap:anywhere}.sum .n{font-size:2.25rem;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+dl{display:grid;grid-template-columns:auto 1fr;gap:.5rem 1rem;margin:0 0 1.25rem}dt{color:var(--soft)}dd{margin:0;text-align:right;overflow-wrap:anywhere}
+label{display:block;margin:0 0 1.25rem;font-weight:600}label select{display:block;width:100%;margin-top:.35rem}
+label.check{display:flex;gap:.75rem;align-items:flex-start;font-weight:400}label.check input{flex:none;width:1.5rem;height:1.5rem;margin:0;accent-color:var(--accent)}
+section button,section a.button{width:100%;min-height:48px}section button+button{margin-top:.75rem}
+#msg{margin:0 1.25rem 1.25rem;padding:.7rem 1rem;border:1px solid var(--warnline);border-radius:var(--r);background:var(--warn)}#msg:empty{display:none}
 </style></head><body><header><img class="logo" src="/assets/logo.svg" alt=""><span>ゲッコー銀行</span><span class="demo">ダミー</span></header>
 <main><div class="note">ゲッコー銀行は実在しません。技術検証用のダミーです。本物の個人情報は入力しないでください。</div>
 ${body}</main></body></html>`;
@@ -28,19 +34,44 @@ const closeButton = (label: string) => `<button type="button" class="sub" data-c
 
 export const loginPage = (uid: string, clientName: string) => layout('ゲッコー銀行に接続', `
 <section><h1>${esc(clientName)} をゲッコー銀行に接続します</h1>
-<p>接続すると、口座の情報を見たり、振込の準備をしたりできます。お金を動かすときは、毎回あなたのパスキーで承認します。</p>
+<p>接続すると、会話の中で残高や明細を見たり、振込の準備をしたりできます。お金を動かすときは、毎回あなたのパスキーで承認します。</p>
 <button id="login">パスキーでログインして接続</button></section>
 <section><h1>口座をお持ちでない方</h1>
-<p>IC チップの読み取りは模擬です。架空の「月光 花子」として口座を開設します。</p>
-<button id="signup" class="sub">本人確認（模擬）をして口座を開設</button></section><p id="msg" role="status"></p>${script(`
-const base='/interaction/${esc(uid)}';
-document.querySelector('#login').onclick=()=>busy(async()=>{const o=await post(base+'/login/options');const r=await gekko.startAuthentication({optionsJSON:o});location.href=(await post(base+'/login/verify',r)).next});
-document.querySelector('#signup').onclick=()=>busy(async()=>{msg('IC チップを読み取っています（模擬）');await new Promise(r=>setTimeout(r,1200));const o=await post(base+'/signup/options');const r=await gekko.startRegistration({optionsJSON:o});location.href=(await post(base+'/signup/verify',r)).next});
+<p>申告、本人確認（模擬）、パスキーの登録を、続けて行います。</p>
+<a class="button sub" id="open" href="/interaction/${esc(uid)}/open">口座を開設する</a></section><p id="msg" role="status"></p>${script(`
+const base='/interaction/${esc(uid)}/login';
+document.querySelector('#login').onclick=()=>busy(async()=>{const o=await post(base+'/options');const r=await gekko.startAuthentication({optionsJSON:o});location.href=(await post(base+'/verify',r)).next});
+`)}`);
+
+const options = (xs: string[]) => `<option value="">選んでください</option>${xs.map((x) => `<option>${esc(x)}</option>`).join('')}`;
+
+/** 口座開設。1 画面 1 目的の 3 段階で進む。hasPasskey は、登録済みのパスキーで入った人 */
+export const openPage = (uid: string, clientName: string, hasPasskey: boolean) => layout('口座開設', `
+<section id="s1"><p class="step">口座開設 1 / 3</p><h1 tabindex="-1">取引の目的とご職業</h1>
+<p>法令に基づいて銀行が確認する事項です。実際の情報でなくてかまいません。</p>
+<form id="f" novalidate><label>取引の目的<select name="purpose" required>${options(PURPOSES)}</select></label>
+<label>ご職業<select name="occupation" required>${options(OCCUPATIONS)}</select></label>
+<label class="check"><input type="checkbox" name="notPep"><span>私と家族は、外国の政府などで重要な公的地位にある者ではなく、過去にもその地位にありませんでした。</span></label>
+<button>本人確認へ進む</button></form></section>
+<section id="s2" hidden><p class="step">口座開設 2 / 3</p><h1 tabindex="-1">本人確認（模擬）</h1>
+<p>実際の銀行では、ここで顔を撮影し、本人確認書類の IC チップを読み取ります。このダミー銀行では、撮影も読み取りもせず、架空の人物の情報を使います。</p>
+<button id="ic">模擬の読み取りを始める</button></section>
+<section id="s3" hidden><p class="step">口座開設 3 / 3</p><h1 tabindex="-1">内容の確認と開設</h1>
+<dl><dt>お名前</dt><dd id="name"></dd><dt>生年月日</dt><dd id="birthday"></dd><dt>ご住所</dt><dd id="address"></dd><dt>取引の目的</dt><dd id="purpose"></dd><dt>ご職業</dt><dd id="occupation"></dd></dl>
+<p>普通預金の口座を開き、${esc(clientName)} に接続します。架空の 3 か月分の明細が入ります。氏名と住所は Claude に渡しません。</p>
+<button id="finish">${hasPasskey ? '口座を開設して接続' : 'パスキーを登録して口座を開設'}</button></section><p id="msg" role="status"></p>${script(`
+const base='/interaction/${esc(uid)}/open',q=(s)=>document.querySelector(s),d={};
+const go=(n)=>{for(const k of [1,2,3])q('#s'+k).hidden=k!==n;document.querySelectorAll('button').forEach(b=>b.disabled=false);msg('');scrollTo(0,0);q('#s'+n+' h1').focus()};
+q('#f').onsubmit=(e)=>{e.preventDefault();const f=new FormData(e.target);Object.assign(d,{purpose:f.get('purpose'),occupation:f.get('occupation'),notPep:f.has('notPep')});busy(async()=>{await post(base+'/declare',d);go(2)})};
+q('#ic').onclick=()=>busy(async()=>{msg('読み取っています（模擬）');const [p]=await Promise.all([post(base+'/identify'),new Promise(r=>setTimeout(r,900))]);
+for(const k of ['name','birthday','address'])q('#'+k).textContent=p[k];for(const k of ['purpose','occupation'])q('#'+k).textContent=d[k];go(3)});
+q('#finish').onclick=()=>busy(async()=>{const o=await post(base+'/options');const r=o.registered?{}:await gekko.startRegistration({optionsJSON:o});msg('口座を開設しています');
+try{location.href=(await post(base+'/verify',r)).next}catch(e){msg('');throw e}});
 `)}`);
 
 export const approvePage = (id: string, payee: string, amount: number, minutes: number) => layout('振込の承認', `
-<section><h1>この振込を承認しますか</h1><div class="hero-num"><div class="n">${yen(amount)}</div></div>
-<dl><dt>振込先</dt><dd>${esc(payee)}</dd><dt>期限</dt><dd>あと約${minutes}分</dd></dl>
+<section><h1>この振込を承認しますか</h1><div class="sum"><div class="to">${esc(payee)}</div><div class="n">${yen(amount)}</div></div>
+<dl><dt>承認の期限</dt><dd>あと約${minutes}分</dd></dl>
 <button id="ok">パスキーで承認</button>${closeButton('承認せずに閉じる')}</section><p id="msg" role="status"></p>${script(`
 document.querySelector('#ok').onclick=()=>busy(async()=>{const o=await post('/approve/${esc(id)}/options');const r=await gekko.startAuthentication({optionsJSON:o});await post('/approve/${esc(id)}/verify',r);document.querySelector('section').innerHTML='<h1>承認しました</h1><p>このタブを閉じて、Claude の会話に戻ってください。会話の中の画面が「承認されました」に変わります。</p>${closeButton('このタブを閉じる')}';msg('');document.querySelector('[data-close]').focus()});
 `)}`);

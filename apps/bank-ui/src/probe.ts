@@ -1,6 +1,7 @@
-import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
+import { App } from '@modelcontextprotocol/ext-apps';
+import { followTheme } from './host.ts';
 
-interface Transfer { id: string; payee: string; amount: number; status: string; user: string; approveUrl: string; embedUrl: string }
+interface Transfer { id: string; payee: string; amount: number; status: string; approveUrl: string; embedUrl: string }
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const log = (...a: unknown[]) => { $('log').textContent += a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ') + '\n'; };
 const LABEL: Record<string, string> = {
@@ -10,11 +11,6 @@ const app = new App({ name: 'gekko-probe', version: '0.0.1' }, { availableDispla
 let t: Transfer | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-const theme = () => {
-  const c = app.getHostContext();
-  if (c?.theme) applyDocumentTheme(c.theme);
-  if (c?.styles?.variables) applyHostStyleVariables(c.styles.variables);
-};
 function show(status: string) {
   $('status').textContent = LABEL[status] ?? status;
   $('status').className = status === 'APPROVED' ? 'done' : status === 'EXPIRED' ? 'expired' : '';
@@ -44,13 +40,13 @@ app.addEventListener('toolresult', (r) => {
   log('結果を受信', Object.keys(r));
   t = r.structuredContent as unknown as Transfer | undefined;
   if (!t) { $('payee').textContent = '結果を読み取れませんでした。'; return; }
-  $('payee').textContent = `${t.payee} へ振込（利用者 …${t.user}）`;
+  $('payee').textContent = `${t.payee} へ振込`;
   $('amount').textContent = `${t.amount.toLocaleString('ja-JP')}円`;
   $<HTMLButtonElement>('embed').disabled = false;
   show(t.status);
   void check();
 });
-app.addEventListener('hostcontextchanged', theme);
+const theme = followTheme(app);
 $('approve').onclick = async () => {
   if (!t) return;
   const r = await app.openLink({ url: t.approveUrl }).catch((e) => ({ isError: true, e: String(e) }));

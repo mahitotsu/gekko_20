@@ -58,7 +58,8 @@ export function nodeBridge(host: string, listener: http.RequestListener) {
     if (body) headers['content-length'] = String(body.length);
     return new Promise((resolve, reject) => {
       const req = http.request(
-        { host: '127.0.0.1', port, method: e.requestContext.http.method, path: pathOf(e), headers },
+        // 接続を使い回さない。Lambda の休止中に閉じられた接続に当たると、ECONNRESET で 500 になる
+        { agent: false, host: '127.0.0.1', port, method: e.requestContext.http.method, path: pathOf(e), headers },
         (res) => {
           const chunks: Buffer[] = [];
           res.on('data', (c) => chunks.push(c));

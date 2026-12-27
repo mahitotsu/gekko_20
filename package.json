@@ -10,6 +10,7 @@
   "scripts": {
     "build:ui": "node apps/bank-ui/build.mjs",
     "typecheck": "tsc --noEmit",
+    "test": "scripts/test.sh",
     "synth": "npm run build:ui && cd infra && cdk synth -q",
     "deploy": "npm run build:ui && cd infra && cdk deploy --all --require-approval never --outputs-file outputs.json",
     "e2e": "node scripts/e2e.mjs"
@@ -35,6 +36,7 @@
     "@types/oidc-provider": "^9.16.1",
     "aws-cdk": "^2.1152.0",
     "esbuild": "^0.28.2",
-    "typescript": "^7.1.2"
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

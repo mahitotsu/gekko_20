@@ -3,6 +3,7 @@ import { generateKeyPair, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { DeleteCommand, GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { Adapter, AdapterPayload, JWK } from 'oidc-provider';
+import type { Declaration } from '../lib/bank.ts';
 import { db, env, now } from '../lib/db.ts';
 
 const T = () => env('AUTH_TABLE');
@@ -120,4 +121,15 @@ export async function takeChallenge(id: string): Promise<{ challenge: string; us
   const r = await db.send(new DeleteCommand({ TableName: T(), Key: { pk: `CHALLENGE#${id}`, sk: 'META' }, ReturnValues: 'ALL_OLD' }));
   const i = r.Attributes;
   return i && i.ttl > now() ? { challenge: i.challenge, userId: i.userId } : undefined;
+}
+
+/** 口座開設の途中の状態。接続の手続き 1 回ごとに持つ */
+export interface Opening { userId: string; hasPasskey: boolean; declaration?: Declaration; identified?: boolean }
+const openingKey = (uid: string) => ({ pk: `OPENING#${uid}`, sk: 'META' });
+export async function putOpening(uid: string, o: Opening) {
+  await db.send(new PutCommand({ TableName: T(), Item: { ...openingKey(uid), ...o, ttl: now() + 900 } }));
+}
+export async function getOpening(uid: string): Promise<Opening | undefined> {
+  const r = await db.send(new GetCommand({ TableName: T(), Key: openingKey(uid), ConsistentRead: true }));
+  return r.Item && r.Item.ttl > now() ? (r.Item as Opening & { ttl: number }) : undefined;
 }

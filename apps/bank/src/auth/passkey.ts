@@ -6,9 +6,9 @@ import { bumpCounter, getPasskey, passkeysOf, savePasskey } from './store.ts';
 
 const RP_NAME = 'ゲッコー銀行（ダミー）';
 
-export const registrationOptions = (rpID: string, userId: string) =>
+export const registrationOptions = (rpID: string, userId: string, name: string) =>
   generateRegistrationOptions({
-    rpName: RP_NAME, rpID, userID: new TextEncoder().encode(userId), userName: 'ダミー口座', attestationType: 'none',
+    rpName: RP_NAME, rpID, userID: new TextEncoder().encode(userId), userName: `${name}（ダミー）`, attestationType: 'none',
     authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
   });
 

@@ -1,0 +1,18 @@
+/* 会話内の画面の見た目。色、書体、角丸はホストの値を使い、深緑は主ボタンだけに使う。値がないホストでは右側の予備を使う */
+:root{color-scheme:light dark;--r:4px;
+--ink:var(--color-text-primary,light-dark(#1d282c,#dfe6e7));--soft:var(--color-text-secondary,light-dark(#56646a,#a9b6ba));
+--rule:var(--color-border-tertiary,light-dark(#d3dadc,#334044));--on:light-dark(#fff,#0e1719);--accent:light-dark(#0f5f63,#63bcbe)}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{background:transparent}
+body{margin:0;padding:1rem 1.25rem 1.25rem;font:var(--font-text-md-size,16px)/1.6 var(--font-sans,system-ui,sans-serif);color:var(--ink)}
+.head{display:flex;justify-content:space-between;align-items:baseline;gap:.25rem 1rem;flex-wrap:wrap}
+h1{margin:0;font-size:1rem;font-weight:600;overflow-wrap:anywhere}.soft{color:var(--soft);font-size:.875rem}
+.big{font-size:2rem;font-weight:600;line-height:1.35;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+dl{display:grid;grid-template-columns:auto 1fr;gap:.25rem 1rem;margin:.75rem 0 0;padding-top:.75rem;border-top:1px solid var(--rule)}dt{color:var(--soft)}dd{margin:0;text-align:right}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+button{min-height:44px;padding:.4rem 1.1rem;border:1px solid var(--accent);border-radius:var(--r);background:var(--accent);color:var(--on);font:inherit;font-weight:600;cursor:pointer}
+button.sub{border-color:var(--soft);background:transparent;color:var(--ink)}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+.act{margin-top:1rem}.act button{width:100%}
+[role=alert]{margin:.75rem 0 0}[role=alert]:empty{display:none}
+.wait{height:2.7rem;margin-top:.25rem;border-radius:var(--r);background:var(--rule);opacity:.6}

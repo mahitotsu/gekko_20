@@ -1,15 +1,15 @@
-/* 会話内の画面と銀行のページで共通の見た目。gekko_18 の段階 7 と同じフラットデザイン（線、影、角丸を使わず、単色の面と余白で区切る） */
-:root{color-scheme:light dark;--mono:ui-monospace,"Cascadia Code",Consolas,Menlo,monospace;
+/* 銀行のページの見た目。平らな面に、細い線と 4px の角丸を足す。影は使わない。会話内の画面は card.css で、ホストの配色に合わせる */
+:root{color-scheme:light dark;--r:4px;
 --page:light-dark(#eef1f2,#12191b);--bg:light-dark(#fff,#1a2326);--ink:light-dark(#1d282c,#dfe6e7);--soft:light-dark(#56646a,#a9b6ba);
---accent:light-dark(#0f5f63,#63bcbe);--on:light-dark(#fff,#0e1719);--btn:light-dark(#d3dadc,#334044);--bar:light-dark(#0f5f63,#234649);--barfg:light-dark(#fff,#dfe6e7);
---sand:light-dark(#f1ece5,#2a2723);--done:light-dark(#bdd8d8,#234649);--warn:light-dark(#fdebe0,#40291d);--gecko:light-dark(#6e6053,#b8a898)}
+--accent:light-dark(#0f5f63,#63bcbe);--on:light-dark(#fff,#0e1719);--bar:light-dark(#0f5f63,#234649);--barfg:light-dark(#fff,#dfe6e7);
+--line:light-dark(#66757b,#8c9ba0);--rule:light-dark(#d3dadc,#334044);
+--sand:light-dark(#f1ece5,#2a2723);--warn:light-dark(#fdebe0,#40291d);--warnline:light-dark(#a8552b,#d08a63);--gecko:light-dark(#6e6053,#b8a898)}
 *{box-sizing:border-box}[hidden]{display:none!important}
-body{margin:0;font:16px/1.6 system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+body{margin:0;font:16px/1.7 system-ui,sans-serif;color:var(--ink);background:var(--bg)}
 header{display:flex;align-items:center;gap:.9rem;background:var(--bar);color:var(--barfg);font-size:1.15rem;font-weight:700}
 header .logo{flex:none;width:3.25rem;height:3.25rem;padding:.35rem;background:var(--sand);color:var(--gecko)}
 header .demo{margin-left:auto;padding-right:1rem;font-size:.875rem;font-weight:400}
-button{min-height:44px;padding:.4rem 1.1rem;border:0;border-radius:0;background:var(--accent);color:var(--on);font:inherit;font-weight:600;cursor:pointer}
-button.sub{background:var(--btn);color:var(--ink)}button:disabled{opacity:.5;cursor:default}
+button,a.button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:.4rem 1.1rem;border:1px solid var(--accent);border-radius:var(--r);background:var(--accent);color:var(--on);font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
+button.sub,a.sub{border-color:var(--line);background:transparent;color:var(--ink)}button:disabled{opacity:.5;cursor:default}
+select{min-height:48px;padding:.4rem .75rem;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--ink);font:inherit}
 :focus-visible{outline:3px solid var(--ink);outline-offset:2px}
-.hero-num{padding:.8rem 1.25rem;background:var(--accent);color:var(--on);overflow-wrap:anywhere}.hero-num .n{font:600 2.2rem/1.2 var(--mono)}
-.soft{color:var(--soft);font-size:.875rem}
