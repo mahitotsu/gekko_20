@@ -66,7 +66,7 @@ async function change(month: string, direction: Data['direction']) {
     document.querySelector<HTMLElement>(`[data-month="${month}"]`)?.focus();
     // 画面で切り替えた月を Claude にも伝え、「この月は？」のような続きの質問に答えられるようにする
     if (app.getHostCapabilities()?.updateModelContext) {
-      await app.updateModelContext({ content: [{ type: 'text', text: `利用者は画面で ${month} の明細を見ています。入金の合計 ${d.in}円、出金の合計 ${d.out}円。詳しい明細は list_transactions で取得できます。` }] }).catch(() => {});
+      await app.updateModelContext({ content: [{ type: 'text', text: `利用者は画面で ${month} の明細を見ています。入金の合計 ${d.in}円、出金の合計 ${d.out}円。この月についての質問には、read_transactions で明細を調べて文字で答えてください。同じ画面をもう一度出す必要はありません。` }] }).catch(() => {});
     }
   } catch {
     if (n === latest) $('error').textContent = '明細を取得できませんでした。もう一度お試しください。';

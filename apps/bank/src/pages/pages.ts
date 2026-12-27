@@ -8,7 +8,7 @@ const layout = (title: string, body: string) => `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title><link rel="icon" type="image/svg+xml" href="/assets/logo.svg"><style>
 ${theme}
-body{background:var(--page)}main{max-width:32rem;margin:0 auto;background:var(--bg)}
+body{background:var(--page)}main{display:flow-root;max-width:32rem;margin:0 auto;background:var(--bg)}
 .note{padding:.7rem 1.25rem;background:var(--sand);font-size:.875rem}
 section{padding:1.5rem 1.25rem}section+section{border-top:1px solid var(--rule)}
 h1{font-size:1.375rem;line-height:1.4;margin:0 0 .75rem}h1:focus{outline:0}p{margin:0 0 1rem}.step{margin:0 0 .25rem;color:var(--soft);font-size:.875rem}
@@ -18,7 +18,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:.5rem 1rem;margin:0 0 1.25rem
 label{display:block;margin:0 0 1.25rem;font-weight:600}label select{display:block;width:100%;margin-top:.35rem}
 label.check{display:flex;gap:.75rem;align-items:flex-start;font-weight:400}label.check input{flex:none;width:1.5rem;height:1.5rem;margin:0;accent-color:var(--accent)}
 section button,section a.button{width:100%;min-height:48px}section button+button{margin-top:.75rem}
-#msg{margin:0 1.25rem 1.25rem;padding:.7rem 1rem;border:1px solid var(--warnline);border-radius:var(--r);background:var(--warn)}#msg:empty{display:none}
+#msg{margin:0 1.25rem 1.5rem;padding:.7rem 1rem;border:1px solid var(--warnline);border-radius:var(--r);background:var(--warn)}#msg:empty{display:none}
 </style></head><body><header><img class="logo" src="/assets/logo.svg" alt=""><span>ゲッコー銀行</span><span class="demo">ダミー</span></header>
 <main><div class="note">ゲッコー銀行は実在しません。技術検証用のダミーです。本物の個人情報は入力しないでください。</div>
 ${body}</main></body></html>`;

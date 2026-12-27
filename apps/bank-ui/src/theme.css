@@ -11,5 +11,6 @@ header .logo{flex:none;width:3.25rem;height:3.25rem;padding:.35rem;background:va
 header .demo{margin-left:auto;padding-right:1rem;font-size:.875rem;font-weight:400}
 button,a.button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:.4rem 1.1rem;border:1px solid var(--accent);border-radius:var(--r);background:var(--accent);color:var(--on);font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
 button.sub,a.sub{border-color:var(--line);background:transparent;color:var(--ink)}button:disabled{opacity:.5;cursor:default}
-select{min-height:48px;padding:.4rem .75rem;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--ink);font:inherit}
+/* 標準の矢印は余白の指定が効かず右枠に寄るので、自前で描く */
+select{appearance:none;min-height:48px;padding:.4rem 2.5rem .4rem .75rem;border:1px solid var(--line);border-radius:var(--r);background:linear-gradient(45deg,transparent 50%,currentColor 50%) calc(100% - 1.35rem) 50%/.4rem .4rem no-repeat,linear-gradient(135deg,currentColor 50%,transparent 50%) calc(100% - .95rem) 50%/.4rem .4rem no-repeat,var(--bg);color:var(--ink);font:inherit}
 :focus-visible{outline:3px solid var(--ink);outline-offset:2px}

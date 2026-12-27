@@ -65,36 +65,60 @@ function build(ctx: McpRequestContext): McpServer {
     };
   });
 
-  registerAppTool(server, 'list_transactions', {
-    title: '明細',
-    description: 'ログイン中の利用者の、普通預金の明細を 1 か月分調べ、画面に出す。月を指定しなければ、明細のある最新の月になる。複数の月を比べるときは、月ごとに呼ぶ。',
-    inputSchema: {
-      month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional().describe('対象の月（例 2026-12）'),
-      direction: z.enum(['all', 'in', 'out']).default('all').describe('all は全部、in は入金だけ、out は出金だけ'),
-    },
-    annotations: READ_ONLY,
-    _meta: { ui: { resourceUri: TRANSACTIONS } },
-  }, async ({ month: wanted, direction }) => {
+  const linesInput = {
+    month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional().describe('対象の月（例 2026-12）。指定しなければ、明細のある最新の月'),
+    direction: z.enum(['all', 'in', 'out']).default('all').describe('all は全部、in は入金だけ、out は出金だけ'),
+  };
+  type Direction = 'all' | 'in' | 'out';
+  /** 1 か月分の明細。返せないときは、利用者に見せる理由を返す */
+  const readMonth = async (wanted: string | undefined, direction: Direction) => {
     const a = await accountOf(userId);
-    if (!a) return error(NO_ACCOUNT);
+    if (!a) return NO_ACCOUNT;
     const months = monthsOf(a, todayJst());
-    if (wanted && !months.includes(wanted)) return error(`${wanted} の明細はありません。${months[0]} から ${months.at(-1)} までを指定してください。`);
+    if (wanted && !months.includes(wanted)) return `${wanted} の明細はありません。${months[0]} から ${months.at(-1)} までを指定してください。`;
     const [newest] = wanted ? [] : await linesOf(a.accountId, `${months[0]}-01`, lastDayOf(months.at(-1)!), 1);
     const month = wanted ?? monthOf(newest?.at ?? todayJst());
     const all = await linesOf(a.accountId, `${month}-01`, lastDayOf(month));
     const lines = all.filter((l) => direction === 'all' || (direction === 'in' ? l.amount > 0 : l.amount < 0))
       .map(({ journalId: _, ...l }) => l);
     const sum = totals(all);
-    const text = [
-      `普通預金（末尾 ${a.number.slice(-4)}）の ${month} の明細 ${lines.length} 件。入金の合計 ${yen(sum.in)}、出金の合計 ${yen(sum.out)}。画面に表示済み。日付、内容、分類、金額、残高の順。`,
-      ...lines.map((l) => `${l.at.slice(0, 10)} ${l.description} ${l.category} ${l.amount} ${l.balance}`),
-    ].join('\n');
     // 月の切り替えに出すのは、直近の 4 か月まで
     const recent = months.slice(-4);
     return {
-      content: [{ type: 'text' as const, text }],
-      structuredContent: { last4: a.number.slice(-4), month, months: recent.includes(month) ? recent : [month, ...recent], direction, ...sum, lines },
+      data: { last4: a.number.slice(-4), month, months: recent.includes(month) ? recent : [month, ...recent], direction, ...sum, lines },
+      summary: `普通預金（末尾 ${a.number.slice(-4)}）の ${month} の明細 ${lines.length} 件。入金の合計 ${yen(sum.in)}、出金の合計 ${yen(sum.out)}。`,
+      rows: ['日付、内容、分類、金額、残高の順。', ...lines.map((l) => `${l.at.slice(0, 10)} ${l.description} ${l.category} ${l.amount} ${l.balance}`)],
     };
+  };
+
+  registerAppTool(server, 'list_transactions', {
+    title: '明細',
+    description: 'ログイン中の利用者の、普通預金の明細を 1 か月分、会話の中の画面に出す。利用者が明細や一覧を見たいと言ったときだけ使う。使いみち、合計、月の比較などの質問に答えるために調べるときは、画面を出さない read_transactions を使う。',
+    inputSchema: linesInput,
+    annotations: READ_ONLY,
+    _meta: { ui: { resourceUri: TRANSACTIONS } },
+  }, async ({ month, direction }) => {
+    const r = await readMonth(month, direction);
+    if (typeof r === 'string') return error(r);
+    return { content: [{ type: 'text' as const, text: [`${r.summary}画面に表示済み。`, ...r.rows].join('\n') }], structuredContent: r.data };
+  });
+
+  // 画面を持たない。質問のたびに一覧が出直すのを防ぐため、list_transactions と分けている
+  server.registerTool('read_transactions', {
+    title: '明細を調べる',
+    description: 'ログイン中の利用者の、普通預金の明細を 1 か月分、画面を出さずに調べる。「何に一番使った？」のような質問に答えるときに使い、答えは文字で伝える。分類ごとの合計も返す。複数の月を比べるときは、月ごとに呼ぶ。',
+    inputSchema: z.object(linesInput),
+    annotations: READ_ONLY,
+  }, async ({ month, direction }) => {
+    const r = await readMonth(month, direction);
+    if (typeof r === 'string') return error(r);
+    const byCategory = (sign: 1 | -1) => {
+      const m = new Map<string, number>();
+      for (const l of r.data.lines) if (l.amount * sign > 0) m.set(l.category, (m.get(l.category) ?? 0) + Math.abs(l.amount));
+      return [...m].sort((x, y) => y[1] - x[1]).map(([c, n]) => `${c} ${yen(n)}`).join('、') || 'なし';
+    };
+    const text = [`${r.summary}利用者には見えていない。`, `出金の分類ごとの合計（多い順）: ${byCategory(-1)}`, `入金の分類ごとの合計（多い順）: ${byCategory(1)}`, ...r.rows].join('\n');
+    return { content: [{ type: 'text' as const, text }] };
   });
 
   registerAppResource(server, '検証画面', PROBE, { mimeType: RESOURCE_MIME_TYPE }, async () => ({

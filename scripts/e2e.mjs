@@ -66,6 +66,8 @@ async function openAccount(page, registered = false) {
   assert.deepEqual([await skip('identify'), await skip('options'), await skip('verify')], [409, 409, 409]);
   await page.click('#s1 button');
   await page.getByText('取引の目的を選んでください。').waitFor();
+  const gap = await page.evaluate(() => document.querySelector('main').getBoundingClientRect().bottom - document.querySelector('#msg').getBoundingClientRect().bottom);
+  assert.ok(gap >= 16, `知らせの枠の下の余白 ${gap}px`);
   await page.selectOption('[name=purpose]', '生計費の決済');
   await page.selectOption('[name=occupation]', '会社員・団体職員');
   await page.check('[name=notPep]');
@@ -111,7 +113,8 @@ try {
     const l = await rpc(MCP, token, 'tools/list', {}, v);
     assert.equal(l.status, 200, JSON.stringify(l.body));
     const tools = Object.fromEntries(l.body.result.tools.map((t) => [t.name, t]));
-    assert.deepEqual(Object.keys(tools).sort(), ['get_balance', 'get_transfer_status', 'list_transactions', 'prepare_transfer']);
+    assert.deepEqual(Object.keys(tools).sort(), ['get_balance', 'get_transfer_status', 'list_transactions', 'prepare_transfer', 'read_transactions']);
+    assert.equal(tools.read_transactions._meta?.ui, undefined);
     for (const [name, uri] of [['get_balance', 'ui://gekko/balance.html'], ['list_transactions', 'ui://gekko/transactions.html']]) {
       assert.equal(tools[name]._meta.ui.resourceUri, uri);
       assert.equal(tools[name].annotations.readOnlyHint, true);
@@ -160,6 +163,13 @@ try {
   assert.ok(out1.length && out1.every((l) => l.amount < 0));
   assert.equal((await call(token, 'list_transactions', { month: '2020-01' })).isError, true);
   ok('出金だけの絞り込みと、範囲外の月の拒否');
+  const read = await call(token, 'read_transactions', { month: h.months[1], direction: 'out' });
+  const top = {};
+  for (const l of out1) top[l.category] = (top[l.category] ?? 0) - l.amount;
+  const [category, most] = Object.entries(top).sort((x, y) => y[1] - x[1])[0];
+  assert.ok(read.content[0].text.includes(`（多い順）: ${category} ${most.toLocaleString('ja-JP')}円`), read.content[0].text.slice(0, 300));
+  assert.equal(read.structuredContent, undefined);
+  ok('画面を出さずに、分類ごとの合計を文字で返す', `${category} ${most}円`);
 
   // 4. 承認
   const tr = (await call(token, 'prepare_transfer', { payee: '星野 太郎', amount: 3000 })).structuredContent;
