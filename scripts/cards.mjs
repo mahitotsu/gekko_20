@@ -1,0 +1,264 @@
+/**
+ * 会話内のカードと銀行のページを、手元のブラウザで操作して確かめる。AWS にはつながない。
+ * claude.ai の代わりに、公式の AppBridge で作った簡単なホストに載せる。
+ *   node scripts/cards.mjs [画像を置くフォルダー]
+ */
+import assert from 'node:assert/strict';
+import { mkdir, readFile } from 'node:fs/promises';
+import { chromium } from '@playwright/test';
+import { build } from 'esbuild';
+import { applyTo, sampleJournals } from '@gekko/core';
+
+const root = new URL('../', import.meta.url).pathname;
+const shots = process.argv[2];
+if (shots) await mkdir(shots, { recursive: true });
+const ok = (name) => console.log(`OK  ${name}`);
+const ORIGIN = 'https://bank.test';
+
+// 見本の明細から、サーバーと同じ形の結果を作る
+const all = applyTo('demo', 0, sampleJournals('demo', '2026-12-28')).lines.reverse();
+const sum = (ls, s) => ls.reduce((n, l) => n + Math.max(l.amount * s, 0), 0);
+const months = ['2026-09', '2026-10', '2026-11', '2026-12'];
+const linesOf = (month, direction) => {
+  const inMonth = all.filter((l) => l.at.startsWith(month));
+  const sign = direction === 'in' ? 1 : -1, m = new Map();
+  for (const l of inMonth) if (l.amount * sign > 0) m.set(l.category, (m.get(l.category) ?? 0) + Math.abs(l.amount));
+  return {
+    last4: '4821', month, months, direction, in: sum(inMonth, 1), out: sum(inMonth, -1),
+    categories: [...m].sort((a, b) => b[1] - a[1]).map(([category, amount]) => ({ category, amount })),
+    lines: inMonth.filter((l) => direction === 'all' || l.amount * sign > 0),
+  };
+};
+const days = [];
+for (let t = Date.UTC(2026, 10, 28); t <= Date.UTC(2026, 11, 28); t += 86400e3) {
+  const day = new Date(t).toISOString().slice(0, 10);
+  days.push({ day, balance: all.find((l) => l.at.slice(0, 10) <= day).balance });
+}
+const month = all.filter((l) => l.at >= '2026-11-28');
+const balance = { last4: '4821', balance: all[0].balance, asOf: '2026-12-28T10:24:00', from: '2026-11-28', days, topDeposit: { day: '2026-12-25', category: '給与' }, in: sum(month, 1), out: sum(month, -1) };
+const transfer = { id: 'x'.repeat(32), name: '星野 太郎', bank: 'みかづき銀行', last4: '1834', fromLast4: '4821', amount: 3000, fee: 0, status: 'PENDING', balanceAfter: all[0].balance - 3000 };
+const payees = [['乙女坂プロパティマネジメント', 'ゲッコー銀行', '7302'], ['星野 太郎', 'みかづき銀行', '1834'], ['朝日 ゆう', 'こもれび銀行', '0296'], ['コモレビ不動産', 'よあけ信用金庫', '6627']]
+  .map(([name, bank, last4], i) => ({ payeeId: `payee-${i}`, name, bank, last4 }));
+
+const hostJs = (await build({
+  stdin: {
+    resolveDir: root, contents: `
+import { AppBridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps/app-bridge';
+window.boot = async (html, result, { caps, context }) => {
+  const f = document.querySelector('iframe');
+  f.srcdoc = html;
+  const bridge = new AppBridge(null, { name: 'test-host', version: '0' }, caps, { hostContext: context });
+  window.log = { said: [], opened: [], context: [], calls: [] };
+  bridge.onmessage = async (p) => { log.said.push(p.content[0].text); return window.failSay ? { isError: true } : {}; };
+  bridge.onopenlink = async (p) => { log.opened.push(p.url); return {}; };
+  bridge.onupdatemodelcontext = async (p) => { log.context.push(p.content[0].text); return {}; };
+  bridge.oncalltool = async (p) => { log.calls.push(p); return window.tool(p); };
+  bridge.onrequestdisplaymode = async ({ mode }) => { bridge.setHostContext({ ...context, displayMode: mode }); return { mode }; };
+  bridge.onsizechange = ({ height }) => { if (height) f.style.height = height + 'px'; };
+  const ready = new Promise((r) => { bridge.oninitialized = r; });
+  await bridge.connect(new PostMessageTransport(f.contentWindow, f.contentWindow));
+  await ready;
+  window.again = () => bridge.sendToolResult(result);
+  await bridge.sendToolResult(result);
+};`,
+  }, bundle: true, format: 'iife', write: false,
+})).outputFiles[0].text;
+
+const browser = await chromium.launch();
+const problems = [];
+const FULL = { serverTools: {}, openLinks: {}, message: { text: {} }, updateModelContext: { text: {} } };
+/** カードをホストに載せる。tool は、カードからのツールの呼び出しに答える関数 */
+async function card(name, data, { width = 640, dark = false, calm = false, caps = FULL, modes = ['inline', 'fullscreen'], tool, isError } = {}) {
+  const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme: dark ? 'dark' : 'light', reducedMotion: calm ? 'reduce' : 'no-preference' });
+  page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') problems.push(`${name}: ${m.text()}`); });
+  // 額縁は claude.ai のカードの面に合わせた見当の色
+  await page.setContent(`<style>body{margin:0;background:${dark ? '#262624' : '#fff'}}iframe{display:block;width:100%;border:0}</style><iframe sandbox="allow-scripts"></iframe><script>${hostJs.replaceAll('</script', '<\\/script')}</script>`);
+  await page.exposeFunction('tool', tool ?? (() => { throw new Error('使わないはず'); }));
+  const vars = dark ? { '--color-text-primary': '#faf9f5', '--color-text-secondary': '#c2c0b6', '--color-border-tertiary': '#4a4945' } : { '--color-text-primary': '#141413', '--color-text-secondary': '#5f5e5a', '--color-border-tertiary': '#dedcd4' };
+  await page.evaluate(([html, result, options]) => window.boot(html, result, options), [
+    await readFile(`${root}apps/bank-ui/dist/${name}.html`, 'utf8'),
+    isError ? { isError, content: [{ type: 'text', text: data }] } : { content: [{ type: 'text', text: '-' }], structuredContent: data },
+    { caps, context: { theme: dark ? 'dark' : 'light', styles: { variables: vars }, displayMode: 'inline', availableDisplayModes: modes } },
+  ]);
+  const f = page.frameLocator('iframe');
+  if (!isError) await f.locator('#body').waitFor();
+  return { page, f, log: () => page.evaluate(() => window.log) };
+}
+/** はみ出し、押しやすさ、下に並ぶ操作の数を確かめ、画像を残す */
+async function inspect(p, label, target = p.frames()[1] ?? p) {
+  await p.waitForTimeout(150);
+  const r = await target.evaluate(() => {
+    const seen = (e) => e.getClientRects().length > 0;
+    const outside = [...document.querySelectorAll('body *')].filter((e) => seen(e) && !e.closest('svg,.moon') && (e.getBoundingClientRect().right > innerWidth + 0.5 || e.getBoundingClientRect().left < -0.5));
+    return {
+      over: document.documentElement.scrollWidth - innerWidth, outside: outside.map((e) => e.outerHTML.slice(0, 80)),
+      small: [...document.querySelectorAll('button,a.button')].filter((e) => seen(e) && e.getBoundingClientRect().height < 44).map((e) => e.textContent),
+      // 文字、ヤモリ、線の先端が重なっていないか
+      touching: (() => {
+        const things = [...document.querySelectorAll('.chart span,.chart .gecko,.dot,.sky h1,.sky .n,.moon,.bar span')].filter((e) => seen(e) && getComputedStyle(e).visibility !== 'hidden');
+        const box = (e) => e.getBoundingClientRect(), name = (e) => e.id || e.getAttribute('class') || e.tagName;
+        return things.flatMap((a, i) => things.slice(i + 1).filter((b) => !a.contains(b) && !b.contains(a) && box(a).left < box(b).right && box(b).left < box(a).right && box(a).top < box(b).bottom && box(b).top < box(a).bottom).map((b) => `${name(a)}/${name(b)}`));
+      })(),
+      actions: [...document.querySelectorAll('.act button')].filter(seen).length,
+    };
+  });
+  assert.ok(r.over <= 0 && !r.outside.length, `${label}: はみ出し ${JSON.stringify(r)}`);
+  assert.deepEqual(r.small, [], `${label}: 44px より低いボタン`);
+  assert.deepEqual(r.touching, [], `${label}: 重なり`);
+  assert.ok(r.actions <= 2, `${label}: 下の操作が ${r.actions} 個`);
+  if (shots) await p.screenshot({ path: `${shots}/${label}.png`, fullPage: true });
+}
+const VIEWS = [{ width: 640 }, { width: 640, dark: true }, { width: 320 }, { width: 320, dark: true }];
+const tag = (v) => `${v.width}${v.dark ? '-dark' : ''}`;
+
+try {
+  await Promise.all(VIEWS.map(async (v) => {
+    const lines = ({ arguments: a }) => ({ content: [], structuredContent: linesOf(a.month, a.direction) });
+    for (const [name, data, tool] of [['menu', { items: ['balance', 'transactions', 'transfer'] }], ['payees', { payees }], ['balance', balance], ['transactions', linesOf('2026-12', 'all'), lines]]) {
+      const c = await card(name, data, { ...v, tool });
+      await inspect(c.page, `${name}-${tag(v)}`);
+      if (name === 'transactions') {
+        assert.equal(await c.f.locator('#lines li').count(), 5);
+        await c.f.locator('#all').click();
+        await c.f.locator('#lines h2').first().waitFor();
+        assert.equal(await c.f.locator('#lines li').count(), data.lines.length);
+        await inspect(c.page, `transactions-full-${tag(v)}`);
+        await c.f.getByRole('button', { name: '2026年11月' }).click();
+        await c.f.getByRole('button', { name: '入金' }).click();
+        await c.f.locator('#totallabel', { hasText: '入金の合計' }).waitFor();
+        const want = linesOf('2026-11', 'in');
+        await c.page.waitForFunction((n) => document.querySelector('iframe') && window.log.calls.at(-1).arguments.month === n, '2026-11');
+        assert.equal(await c.f.locator('#lines li').count(), want.lines.length);
+        assert.match((await c.log()).context.at(-1), /2026-11 の明細/);
+      }
+      await c.page.close();
+    }
+    const pending = { ...transfer, approveUrl: `${ORIGIN}/approve/x` };
+    let now = pending;
+    const c = await card('transfer', transfer, { ...v, tool: () => ({ content: [], structuredContent: now }) });
+    await c.f.getByRole('button', { name: '銀行のページで承認する' }).waitFor();
+    await inspect(c.page, `transfer-1-${tag(v)}`);
+    await c.f.locator('#main').click();
+    assert.deepEqual((await c.log()).opened, [pending.approveUrl]);
+    now = { ...transfer, status: 'DONE', doneAt: '2026-12-28T10:24:00' };
+    await c.f.getByText('振り込みました').waitFor({ timeout: 8000 });
+    await c.page.waitForTimeout(2000);
+    await inspect(c.page, `transfer-2-${tag(v)}`);
+    const [walker, end] = await Promise.all(['.walker', '.end.to'].map((s) => c.f.locator(s).boundingBox()));
+    assert.ok(end.x - (walker.x + walker.width) < 8, 'ヤモリが相手の手前まで進む');
+    assert.match((await c.log()).context.at(-1), /振り込みました/);
+    await c.page.close();
+  }));
+  ok('5 種類のカードが、明暗と幅 320 / 640px ではみ出さず、操作は下に 2 つまで');
+  ok('明細は 5 件だけを会話に出し、大きな画面で全件、月、入出金を切り替えられる');
+  ok('承認されると、カードが自分で「振り込みました」に変わり、ヤモリが相手に届く');
+
+  for (const [name, data, press, said] of [
+    ['menu', { items: ['balance', 'transactions', 'transfer'] }, '残高を見る', '残高を見せて'], ['menu', { items: ['balance', 'transactions', 'transfer'] }, '振り込む', '振り込みたい'],
+    ['payees', { payees }, '星野 太郎', '星野 太郎 さん（みかづき銀行 …1834）に振り込みたい'], ['balance', balance, '振り込む', '振り込みたい'], ['balance', balance, '明細を見る', '明細を見せて'],
+  ]) {
+    const c = await card(name, data);
+    await c.f.getByRole('button', { name: press }).click();
+    assert.deepEqual((await c.log()).said, [said]);
+    await c.page.evaluate(() => { window.failSay = true; });
+    await c.f.getByRole('button', { name: press }).click();
+    await c.f.getByText(`「${said}」と入力してください`).waitFor();
+    await c.page.close();
+    const mute = await card(name, data, { caps: { serverTools: {} } });
+    assert.equal(await mute.f.getByRole('button', { name: press }).isEnabled({ timeout: 500 }).catch(() => false), false);
+    await mute.page.close();
+  }
+  ok('選ぶだけで会話に文が送られ、送れないときは入力する文を案内する');
+
+  // 会話を開き直すと、古い結果から描き直される。終わった振込に承認ボタンを出さない
+  for (const status of ['DONE', 'CANCELLED', 'FAILED', 'EXPIRED', 'SUPERSEDED']) {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const c = await card('transfer', transfer, { calm: true, tool: async () => { await gate; return { content: [], structuredContent: { ...transfer, status, doneAt: status === 'DONE' ? '2026-12-28T10:24:00' : undefined, balanceAfter: status === 'DONE' ? 1000 : undefined } }; } });
+    assert.equal(await c.f.locator('#act button:visible').count(), 0);
+    release();
+    await c.page.waitForTimeout(300);
+    assert.equal(await c.f.getByRole('button', { name: '銀行のページで承認する' }).count(), 0);
+    await inspect(c.page, `transfer-${status}`);
+    await c.page.close();
+  }
+  ok('終わった振込を開き直しても、承認ボタンは一度も出ない');
+  {
+    const calls = [];
+    const c = await card('transfer', transfer, { tool: (p) => { calls.push(p.name); return { content: [], structuredContent: p.name === 'cancel_transfer' ? { ...transfer, status: 'CANCELLED', balanceAfter: undefined } : { ...transfer, approveUrl: `${ORIGIN}/approve/x` } }; } });
+    await c.f.getByRole('button', { name: '修正する' }).click();
+    await c.f.getByText('取り消しました').waitFor();
+    assert.deepEqual([calls.at(-1), (await c.log()).said], ['cancel_transfer', [`星野 太郎 さん（みかづき銀行 …1834）への 3,000円 の振込を直したい`]]);
+    await c.page.close();
+    const e = await card('balance', '口座がまだありません。', { isError: true });
+    await e.f.getByText('口座がまだありません。').waitFor();
+    await e.page.close();
+    const narrow = await card('transactions', linesOf('2026-12', 'all'), { modes: ['inline'] });
+    assert.equal(await narrow.f.locator('#all').isVisible(), false);
+    await narrow.f.getByText('会話で聞くと答えます').waitFor();
+    await narrow.page.close();
+  }
+  ok('「修正する」は取り消してから会話に送る。エラーと、大きな画面のない環境も案内が出る');
+
+  // 色。文字は 4.5:1、図は面と 3:1、帯の隣どうしは明るさが 1.3 倍以上違う
+  for (const dark of [false, true]) {
+    const c = await card('transactions', linesOf('2026-12', 'all'), { dark });
+    const lum = await c.page.frames()[1].evaluate(() => Object.fromEntries(['ink', 'soft', 'accent', 'on', 'gecko', 'c0', 'c1', 'c2', 'c3', 'c4'].map((k) => {
+      const e = document.createElement('i'); e.style.color = `var(--${k})`; document.body.append(e);
+      const x = document.createElement('canvas').getContext('2d'); x.fillStyle = getComputedStyle(e).color; x.fillRect(0, 0, 1, 1);
+      const [r, g, b] = [...x.getImageData(0, 0, 1, 1).data].map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+      return [k, 0.2126 * r + 0.7152 * g + 0.0722 * b];
+    })));
+    lum.bg = dark ? 0.0194 : 1;
+    const ratio = (a, b) => (Math.max(lum[a], lum[b]) + 0.05) / (Math.min(lum[a], lum[b]) + 0.05);
+    const show = {};
+    for (const [a, b, min] of [['ink', 'bg', 4.5], ['soft', 'bg', 4.5], ['accent', 'bg', 4.5], ['on', 'accent', 4.5], ['gecko', 'bg', 3], ['c0', 'c1', 1.3], ['c1', 'c2', 1.3], ['c2', 'c3', 1.3], ['c4', 'bg', 1.9], ['c3', 'bg', 1.9]]) {
+      show[`${a}/${b}`] = ratio(a, b).toFixed(2);
+      if (ratio(a, b) < min) problems.push(`色 ${dark ? '暗' : '明'} ${a}/${b} ${ratio(a, b).toFixed(2)} < ${min}`);
+    }
+    console.log(dark ? '暗い面' : '明るい面', JSON.stringify(show));
+    await c.page.close();
+  }
+
+  // 銀行のページ
+  const bundled = await build({ entryPoints: [`${root}apps/bank/src/pages/pages.ts`], bundle: true, write: false, format: 'esm', platform: 'node', loader: { '.txt': 'text' }, external: ['@aws-sdk/*'] });
+  const pages = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`);
+  const view = { id: 'x'.repeat(32), name: '星野 太郎', bank: 'みかづき銀行', last4: '1834', fromLast4: '4821', amount: 1000000, minutes: 5 };
+  const bank = { login: pages.loginPage('u', 'Claude'), open: pages.openPage('u', 'Claude', false), approve: pages.approvePage(view), message: pages.messagePage('この手続きは進められません', 'この振込は、もう済んでいます。') };
+  await Promise.all([{ width: 1280 }, { width: 1280, dark: true }, { width: 320 }, { width: 320, dark: true }].map(async (v) => {
+    for (const [name, html] of Object.entries(bank)) {
+      const page = await browser.newPage({ viewport: { width: v.width, height: v.width === 320 ? 640 : 900 }, colorScheme: v.dark ? 'dark' : 'light', reducedMotion: 'reduce' });
+      page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
+      await page.route(`${ORIGIN}/**`, async (r) => {
+        const path = new URL(r.request().url()).pathname;
+        if (path === '/') return r.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
+        if (path.endsWith('webauthn.js')) return r.fulfill({ contentType: 'text/javascript', body: 'globalThis.gekko={startAuthentication:async()=>({}),startRegistration:async()=>({})}' });
+        if (path.endsWith('/declare')) return r.fulfill({ status: 400, json: { error: '取引の目的を選んでください。' } });
+        return r.fulfill({ json: path.endsWith('/verify') ? { doneAt: '12月28日 10:24' } : {} });
+      });
+      await page.goto(ORIGIN);
+      await inspect(page, `bank-${name}-${tag(v)}`, page);
+      const box = await page.locator('.app').boundingBox();
+      assert.equal(Math.round(box.width), v.width === 320 ? 320 : 420);
+      if (name === 'open') {
+        await page.click('#s1 button');
+        await page.getByText('取引の目的を選んでください。').waitFor();
+        const gap = await page.evaluate(() => document.querySelector('#s1 button').getBoundingClientRect().top - document.querySelector('#msg').getBoundingClientRect().bottom);
+        assert.ok(gap >= 8 && gap <= 20, `知らせとボタンの間 ${gap}px`);
+        await inspect(page, `bank-open-msg-${tag(v)}`, page);
+      }
+      if (name === 'approve') {
+        assert.ok(await page.locator('#ok').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight), '承認ボタンが最初から見える');
+        await page.click('#ok');
+        await page.getByRole('heading', { name: '振り込みました' }).waitFor();
+        assert.equal(await page.locator('.dock button').count(), 1);
+        await inspect(page, `bank-done-${tag(v)}`, page);
+      }
+      await page.close();
+    }
+  }));
+  ok('銀行のページは、広い画面では幅 420px のアプリの形、狭い画面では全面。承認後は同じ画面が結果に変わる');
+  assert.deepEqual(problems, []);
+  console.log('すべて成功');
+} finally { await browser.close(); }

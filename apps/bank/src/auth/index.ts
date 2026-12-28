@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type Provider from 'oidc-provider';
-import { challengeOf, getApproval, markApproved, statusOf } from '../lib/approvals.ts';
 import { NameTakenError, accountOf, assertNameFree, openAccount } from '../lib/bank.ts';
 import { env, now } from '../lib/db.ts';
 import { nodeBridge, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
 import { parseDeclaration, parseTestName, readIcChip } from '../lib/opening.ts';
-import { approvePage, embedPage, loginPage, messagePage, openPage } from '../pages/pages.ts';
+import { challengeOf, executeTransfer, getTransfer, type TransferStatus } from '../lib/transfers.ts';
+import { approvePage, loginPage, messagePage, openPage } from '../pages/pages.ts';
 import { authenticationOptions, finishRegistration, registrationOptions, verifyPasskey } from './passkey.ts';
 import { bankResource, createProvider } from './provider.ts';
 import { getOpening, putChallenge, putOpening, takeChallenge } from './store.ts';
@@ -16,10 +16,10 @@ import webauthnJs from '../../dist/webauthn.js.txt';
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 
 const CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'";
-const html = (res: ServerResponse, body: string, status = 200, frame = "'none'") => {
+const html = (res: ServerResponse, body: string, status = 200) => {
   res.writeHead(status, {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-    'content-security-policy': `${CSP}; frame-ancestors ${frame}`,
+    'content-security-policy': `${CSP}; frame-ancestors 'none'`,
   }).end(body);
 };
 const json = (res: ServerResponse, body: unknown, status = 200) =>
@@ -103,6 +103,12 @@ async function open(provider: Provider, host: string, uid: string, step: string,
   return json(res, { next: await completeLogin(provider, req, res, o.userId) });
 }
 
+/** 承認待ちでない振込を開いたときの知らせ */
+const CLOSED: Record<Exclude<TransferStatus, 'PENDING'>, string> = {
+  DONE: 'この振込は、もう済んでいます。', CANCELLED: 'この振込は取り消されています。お金は動いていません。', EXPIRED: '承認の期限が切れました。お金は動いていません。Claude の会話からやり直してください。',
+  SUPERSEDED: '新しい振込を用意したため、この振込は承認できません。Claude の会話で、新しいほうの画面から進んでください。', FAILED: '残高が足りないなどの理由で、振り込めませんでした。お金は動いていません。',
+};
+
 async function route(provider: Provider, host: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const path = new URL(req.url!, `https://${host}`).pathname;
   const get = req.method === 'GET';
@@ -137,25 +143,28 @@ async function route(provider: Provider, host: string, req: IncomingMessage, res
   const a = path.match(/^\/approve\/([\w-]{20,64})(?:\/(options|verify))?$/);
   if (a) {
     const [, id, step] = a;
-    const approval = await getApproval(id!);
-    if (!approval) throw new HttpError(404, 'この承認は見つかりません。');
-    const status = statusOf(approval);
-    if (status !== 'PENDING') throw new HttpError(409, status === 'APPROVED' ? 'この振込は承認済みです。' : '期限が切れました。Claude からやり直してください。');
-    if (get && !step) return html(res, approvePage(id!, approval.payee, approval.amount, Math.ceil((approval.expiresAt - now()) / 60)));
+    const found = await getTransfer(id!);
+    if (!found) throw new HttpError(404, 'この振込は見つかりません。');
+    const { transfer: t, status } = found;
+    if (status !== 'PENDING') throw new HttpError(409, CLOSED[status]);
+    if (get && !step) {
+      return html(res, approvePage({
+        id: t.id, name: t.name, bank: t.bank, last4: t.number.slice(-4), fromLast4: t.fromLast4, amount: t.amount, minutes: Math.ceil((t.expiresAt - now()) / 60),
+      }));
+    }
     if (post && step === 'options') {
       await readJson(req);
-      return json(res, await authenticationOptions(host, challengeOf(approval), approval.owner));
+      return json(res, await authenticationOptions(host, challengeOf(t), t.userId));
     }
     if (post && step === 'verify') {
-      const userId = await verifyPasskey(host, challengeOf(approval), await readJson(req));
-      if (userId !== approval.owner) throw new HttpError(403, '口座の持ち主のパスキーではありません。');
-      if (!(await markApproved(approval))) throw new HttpError(409, 'この承認はもう使えません。');
-      return json(res, { ok: true });
+      const userId = await verifyPasskey(host, challengeOf(t), await readJson(req));
+      if (userId !== t.userId) throw new HttpError(403, '口座の持ち主のパスキーではありません。');
+      const result = await executeTransfer(t);
+      if (result !== 'DONE') throw new HttpError(409, result === 'PENDING' ? '実行できませんでした。もう一度お試しください。' : CLOSED[result]);
+      const at = (await getTransfer(t.id))!.transfer.doneAt!;
+      return json(res, { doneAt: `${Number(at.slice(5, 7))}月${Number(at.slice(8, 10))}日 ${at.slice(11, 16)}` });
     }
   }
-
-  if (get && path === '/embed-probe') return html(res, embedPage(), 200, 'https:');
-  if (post && path === '/embed-probe/options') { await readJson(req); return json(res, await authenticationOptions(host)); }
 
   await provider.callback()(req, res);
 }
@@ -171,7 +180,7 @@ export const handler = async (event: UrlEvent): Promise<UrlResult> => {
         if (!(e instanceof HttpError)) console.error('request failed', e);
         const text = e instanceof HttpError ? e.message : '処理できませんでした。';
         if (res.headersSent) return void res.end();
-        return req.method === 'GET' ? html(res, messagePage('確認できませんでした', text), status) : json(res, { error: text }, status);
+        return req.method === 'GET' ? html(res, messagePage(status === 409 ? 'この手続きは進められません' : '確認できませんでした', text), status) : json(res, { error: text }, status);
       });
     }));
   bridge.catch(() => { bridge = undefined; });

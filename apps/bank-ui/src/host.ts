@@ -5,10 +5,19 @@ export const $ = <T extends HTMLElement>(id: string) => document.getElementById(
 const yen = (n: number) => n.toLocaleString('ja-JP');
 export const money = (n: number) => `${yen(n)}円`;
 /** 入出金は、色に頼らず符号で見分けられるようにする */
-export const signed = (n: number) => `${n < 0 ? '−' : '+'}${yen(Math.abs(n))}円`;
-export const monthLabel = (m: string) => `${Number(m.slice(5))}月`;
+export const signed = (n: number) => (n ? `${n < 0 ? '−' : '+'}${yen(Math.abs(n))}円` : '0円');
+export const monthLabel = (m: string) => `${Number(m.slice(5, 7))}月`;
+export const dayLabel = (at: string) => `${monthLabel(at)}${Number(at.slice(8, 10))}日`;
+export function el(tag: string, cls = '', text = ''): HTMLElement {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+}
+/** 画面でいちばん大きく見せる金額 */
+export function bigMoney(e: HTMLElement, n: number) { e.replaceChildren(yen(n), el('small', '', '円')); }
 
-export function followTheme(app: App) {
+function followTheme(app: App) {
   const apply = () => {
     const c = app.getHostContext();
     if (c?.theme) applyDocumentTheme(c.theme);
@@ -21,9 +30,9 @@ export function followTheme(app: App) {
 type Result = { isError?: boolean; structuredContent?: unknown; content?: { type: string; text?: string }[] };
 export const errorText = (r: Result) => r.content?.find((c) => c.type === 'text')?.text ?? '表示できませんでした。もう一度お試しください。';
 
-/** ツールの結果を受け取って描く、読み取り専用の画面を始める */
-export function start<T>(name: string, render: (data: T, app: App) => void): App {
-  const app = new App({ name, version: '0.1.0' }, { availableDisplayModes: ['inline'] });
+/** ツールの結果を受け取って描く画面を始める */
+export function start<T>(name: string, render: (data: T, app: App) => void, modes: ('inline' | 'fullscreen')[] = ['inline']): App {
+  const app = new App({ name, version: '0.2.0' }, { availableDisplayModes: modes });
   const theme = followTheme(app);
   app.addEventListener('toolresult', (r) => {
     $('wait').hidden = true;
@@ -33,4 +42,20 @@ export function start<T>(name: string, render: (data: T, app: App) => void): App
   });
   app.connect().then(theme).catch(() => { $('wait').hidden = true; $('error').textContent = '画面をつなげませんでした。もう一度依頼してください。'; });
   return app;
+}
+
+export const canSay = (app: App) => !!app.getHostCapabilities()?.message;
+/** 利用者の発言として会話に送る。送れなければ、手で入力してもらう文を出す */
+export async function say(app: App, text: string) {
+  const buttons = [...document.querySelectorAll('button')].filter((b) => !b.disabled);
+  for (const b of buttons) b.disabled = true;
+  const r = await app.sendMessage({ role: 'user', content: [{ type: 'text', text }] }).catch(() => ({ isError: true }));
+  for (const b of buttons) b.disabled = false;
+  $('error').textContent = r.isError ? `会話に送れませんでした。「${text}」と入力してください。` : '';
+}
+/** 押すと会話に文を送るボタン。発言を送れないホストでは、押せないボタンを見せない */
+export function sayButton(app: App, id: string, text: string) {
+  const b = $<HTMLButtonElement>(id);
+  b.hidden = !canSay(app);
+  b.onclick = () => void say(app, text);
 }

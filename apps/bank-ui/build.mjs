@@ -10,13 +10,17 @@ const bundle = async (entry) => {
 };
 await mkdir(`${root}apps/bank-ui/dist`, { recursive: true });
 await mkdir(`${root}apps/bank/dist`, { recursive: true });
+// ロゴのヤモリの形を、色を外側から決められる絵として使う
+const logo = await readFile(`${src}logo.svg`, 'utf8');
+const gecko = logo.replace(/<(title|desc|style)>.*?<\/\1>/gs, '').replace('<svg ', '<svg aria-hidden="true" class="gecko" ');
 const card = await readFile(`${src}card.css`, 'utf8');
-await Promise.all(['probe', 'balance', 'transactions'].map(async (name) => {
+await Promise.all(['menu', 'balance', 'transactions', 'payees', 'transfer'].map(async (name) => {
   const js = (await bundle(`apps/bank-ui/src/${name}.ts`)).replaceAll('</script', '<\\/script');
   const html = await readFile(`${src}${name}.html`, 'utf8');
-  await writeFile(`${root}apps/bank-ui/dist/${name}.html`, html.replace('/*__CARD__*/', () => card).replace('/*__SCRIPT__*/', () => js));
+  await writeFile(`${root}apps/bank-ui/dist/${name}.html`, html.replace('/*__CARD__*/', () => card).replace('<!--GECKO-->', () => gecko).replace('/*__SCRIPT__*/', () => js));
 }));
 await writeFile(`${root}apps/bank/dist/theme.css.txt`, await readFile(`${src}theme.css`));
-await writeFile(`${root}apps/bank/dist/logo.svg.txt`, await readFile(`${src}logo.svg`));
+await writeFile(`${root}apps/bank/dist/logo.svg.txt`, logo);
+await writeFile(`${root}apps/bank/dist/gecko.svg.txt`, gecko);
 await writeFile(`${root}apps/bank/dist/icon.txt`, `data:image/png;base64,${await readFile(`${src}icon.png`, 'base64')}`);
 await writeFile(`${root}apps/bank/dist/webauthn.js.txt`, await bundle('apps/bank/src/auth/webauthn-browser.ts'));

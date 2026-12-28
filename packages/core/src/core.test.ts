@@ -26,6 +26,14 @@ describe('仕訳', () => {
   it('中身が同じかどうかを、口座の並び順によらず比べる', () => {
     expect(fingerprint(j())).toBe(fingerprint(j({ id: 'y', postings: [...j().postings].reverse() })));
     expect(fingerprint(j())).not.toBe(fingerprint(j({ description: '別' })));
+    // 記録済みの仕訳と比べる値なので、形を固定する
+    expect(fingerprint(j())).toBe('["2026-12-01T09:00:00","てすと","その他",[["acct:a",100],["ext:x",-100]]]');
+  });
+  it('振込では、送り手と受け手の明細に別々の文が出る', () => {
+    const t = j({ postings: [{ account: customer('a'), amount: -100, description: '振込 乙' }, { account: customer('b'), amount: 100, description: '振込 甲' }] });
+    expect(applyTo('a', 100, [t]).lines[0]!.description).toBe('振込 乙');
+    expect(applyTo('b', 0, [t]).lines[0]!.description).toBe('振込 甲');
+    expect(fingerprint(t)).not.toBe(fingerprint(j({ postings: t.postings.map(({ account, amount }) => ({ account, amount })) })));
   });
 });
 

@@ -1,7 +1,7 @@
 /**
  * 管理用。試験で作った口座の一覧と削除。
  *   node scripts/accounts.mjs                       一覧
- *   node scripts/accounts.mjs delete <名前か末尾4桁>   対象を表示するだけ
+ *   node scripts/accounts.mjs delete <名前か末尾4桁>...   対象を表示するだけ。互いに振り込んだ口座は、並べて指定するとまとめて消せる
  *     --yes            実際に消す
  *     --passkeys-only  パスキーの登録だけを消し、口座は残す
  */
@@ -36,12 +36,11 @@ async function removeItems(table, items) {
 /** パスキーの登録だけを消す */
 export const removePasskeys = async (userId) => removeItems(AUTH, await passkeysOf(userId));
 
-/** 1 人分の口座、名前、明細、仕訳、パスキーの登録を消す。途中で止まっても、もう一度実行すれば続きを消せる */
-export async function removeUser(userId) {
-  // 利用者の ID を持つ項目: 口座、口座番号、試験用の名前
-  const owned = await collect(paginateScan({ client }, {
-    TableName: BANK, ConsistentRead: true, FilterExpression: 'userId = :u', ExpressionAttributeValues: { ':u': userId },
-  }));
+/** 指定した人の口座、名前、振込、明細、仕訳、パスキーの登録を消す。途中で止まっても、もう一度実行すれば続きを消せる */
+export async function removeUsers(userIds) {
+  // 利用者の ID を持つ項目: 口座、口座番号、試験用の名前、振込、振込先
+  const owned = (await collect(paginateScan({ client }, { TableName: BANK, ConsistentRead: true, FilterExpression: 'attribute_exists(userId)' })))
+    .filter((i) => userIds.includes(i.userId));
   const ids = [...new Set(owned.map((i) => i.accountId).filter(Boolean))];
   const rows = (await Promise.all(ids.map((id) => query(BANK, `ACCT#${id}`)))).flat();
   const journals = [...new Set(rows.map((r) => r.journalId).filter(Boolean))].map((id) => ({ pk: `JOURNAL#${id}`, sk: 'META' }));
@@ -52,7 +51,7 @@ export async function removeUser(userId) {
       if (j.postings.some((p) => p.account.startsWith('acct:') && !ids.includes(p.account.slice(5)))) throw new Error('ほかの人の口座との取引があるため、消せません');
     }
   }
-  const passkeys = await removePasskeys(userId);
+  const passkeys = (await Promise.all(userIds.map(removePasskeys))).reduce((a, b) => a + b, 0);
   await removeItems(BANK, journals);
   await removeItems(BANK, rows);
   await removeItems(BANK, owned);
@@ -69,17 +68,19 @@ export async function listAccounts() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [command, target] = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+  const [command, ...targets] = process.argv.slice(2).filter((a) => !a.startsWith('--'));
   const show = (rows) => console.table(rows.map(({ userId: _, ...r }) => r));
   const all = await listAccounts();
   if (!command) show(all);
-  else if (command !== 'delete' || !target) { console.error('使い方: node scripts/accounts.mjs [delete <名前か末尾4桁> [--passkeys-only] [--yes]]'); process.exit(1); }
+  else if (command !== 'delete' || !targets.length) { console.error('使い方: node scripts/accounts.mjs [delete <名前か末尾4桁>... [--passkeys-only] [--yes]]'); process.exit(1); }
   else {
-    const hit = all.filter((a) => a.name === target || a.last4 === target);
+    const hits = targets.map((t) => all.filter((a) => a.name === t || a.last4 === t));
+    const hit = [...new Set(hits.flat())];
     show(hit);
-    if (hit.length !== 1) { console.error(`対象が ${hit.length} 件です。1 件に絞れる名前か末尾 4 桁を指定してください。`); process.exit(1); }
+    const bad = targets.filter((_, i) => hits[i].length !== 1);
+    if (bad.length) { console.error(`1 件に絞れない指定があります: ${bad.join('、')}。名前か末尾 4 桁を確かめてください。`); process.exit(1); }
     const only = process.argv.includes('--passkeys-only');
     if (!process.argv.includes('--yes')) console.log(`${only ? 'パスキーの登録だけ' : '口座、明細、パスキーの登録'}を消します。実行するには --yes を付けてください。`);
-    else console.log('消しました', only ? { passkeys: await removePasskeys(hit[0].userId) } : await removeUser(hit[0].userId));
+    else console.log('消しました', only ? { passkeys: (await Promise.all(hit.map((h) => removePasskeys(h.userId)))).reduce((a, b) => a + b, 0) } : await removeUsers(hit.map((h) => h.userId)));
   }
 }

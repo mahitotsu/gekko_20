@@ -40,34 +40,39 @@ export async function accountOf(userId: string): Promise<Account | undefined> {
   return a?.status === 'OPEN' ? a : undefined;
 }
 
-export async function balanceOf(accountId: string): Promise<number> {
+export const balanceOf = async (accountId: string): Promise<number> => (await balanceRow(accountId)).balance;
+async function balanceRow(accountId: string): Promise<{ balance: number; version: number }> {
   const r = await db.send(new GetCommand({ TableName: T(), Key: balanceKey(accountId), ConsistentRead: true }));
   if (!r.Item) throw new LedgerError('NO_ACCOUNT', '口座がありません');
-  return r.Item.balance as number;
+  return { balance: r.Item.balance, version: r.Item.version };
 }
 
-/** 仕訳をまとめて記録する。全部が記録されるか、何も記録されないかのどちらかになる */
-export async function post(journals: Journal[]): Promise<{ duplicate: boolean }> {
+type TransactItems = NonNullable<ConstructorParameters<typeof TransactWriteCommand>[0]['TransactItems']>;
+/** 一緒に書くはずだった項目の条件が崩れていた。例: 振込がもう承認待ちではない */
+export class StateChangedError extends Error { constructor() { super('状態が変わったため、実行しませんでした'); this.name = 'StateChangedError'; } }
+
+/** 仕訳をまとめて記録する。全部が記録されるか、何も記録されないかのどちらかになる。together は、同じトランザクションで書く項目 */
+export async function post(journals: Journal[], together: TransactItems = []): Promise<{ duplicate: boolean }> {
   journals.forEach(validate);
   const accounts = [...new Set(journals.flatMap((j) => j.postings.map((p) => customerIdOf(p.account)).filter((x) => x !== undefined)))];
   for (let attempt = 0; attempt < 12; attempt++) {
     // 残高を読んでから重複を調べる。逆にすると、その間に済んだ同じ依頼を、残高不足と取り違える
-    const before = new Map<string, number>();
-    for (const id of accounts) before.set(id, await balanceOf(id));
+    const before = new Map<string, { balance: number; version: number }>();
+    for (const id of accounts) before.set(id, await balanceRow(id));
     const posted = await alreadyPosted(journals);
     if (posted) return { duplicate: true };
     if (posted === undefined) { await pause(attempt); continue; }
-    const items: NonNullable<ConstructorParameters<typeof TransactWriteCommand>[0]['TransactItems']> = journals.map((j) => ({
+    const items: TransactItems = [...together, ...journals.map((j) => ({
       Put: { TableName: T(), Item: { ...journalKey(j.id), ...j, fingerprint: fingerprint(j) }, ConditionExpression: 'attribute_not_exists(pk)' },
-    }));
+    }))];
     for (const id of accounts) {
-      const old = before.get(id)!;
+      const { balance: old, version } = before.get(id)!;
       const { lines, balance } = applyTo(id, old, journals.filter((j) => j.postings.some((p) => p.account === customer(id))));
-      for (const l of lines) items.push({ Put: { TableName: T(), Item: { pk: `ACCT#${id}`, sk: `LINE#${l.at}#${l.journalId}`, ...l } } });
+      for (const l of lines) items.push({ Put: { TableName: T(), Item: { pk: `ACCT#${id}`, sk: lineKey(l, version), ...l } } });
       // 読んだ後にほかの取引で残高が変わっていたら、全体をやり直す
       items.push({ Update: {
         TableName: T(), Key: balanceKey(id), UpdateExpression: 'SET balance = :new, version = version + :one',
-        ConditionExpression: 'balance = :old', ExpressionAttributeValues: { ':new': balance, ':old': old, ':one': 1 },
+        ConditionExpression: 'balance = :old AND version = :v', ExpressionAttributeValues: { ':new': balance, ':old': old, ':one': 1, ':v': version },
       } });
     }
     try {
@@ -76,12 +81,16 @@ export async function post(journals: Journal[]): Promise<{ duplicate: boolean }>
     } catch (e) {
       if ((e as Error).name !== 'TransactionCanceledException') throw e;
       const reasons = ((e as any).CancellationReasons ?? []).map((r: { Code?: string }) => r.Code ?? 'None');
+      if (reasons.slice(0, together.length).includes('ConditionalCheckFailed')) throw new StateChangedError();
       if (reasons.some((c: string) => !['None', 'ConditionalCheckFailed', 'TransactionConflict'].includes(c))) throw e;
       await pause(attempt);
     }
   }
   throw new Error('取引が混み合っているため、記録できませんでした');
 }
+
+/** 明細の並び順を決める。同じ秒の取引も記帳した順に並ぶよう、残高の版の番号を挟む */
+const lineKey = (l: Line, version: number) => `LINE#${l.at}#${String(version).padStart(10, '0')}#${l.journalId}`;
 
 const pause = (attempt: number) => new Promise((r) => setTimeout(r, randomInt(10, 40 * (attempt + 1))));
 
@@ -98,6 +107,12 @@ async function alreadyPosted(journals: Journal[]): Promise<boolean | undefined> 
   if (!found.size) return false;
   if (journals.every((j) => found.get(j.id) === fingerprint(j))) return true;
   throw new LedgerError('DUPLICATE_MISMATCH', '同じ ID で中身の違う取引が、すでにあります');
+}
+
+/** 口座番号から口座を引く。開設が終わった口座だけを返す */
+export async function accountByNumber(number: string): Promise<Account | undefined> {
+  const r = await db.send(new GetCommand({ TableName: T(), Key: { pk: `ACCTNO#${number}`, sk: 'META' }, ConsistentRead: true }));
+  return r.Item ? accountOf(r.Item.userId) : undefined;
 }
 
 /** ほかの人が使っている名前なら失敗する */

@@ -1,17 +1,39 @@
-/* 銀行のページの見た目。平らな面に、細い線と 4px の角丸を足す。影は使わない。会話内の画面は card.css で、ホストの配色に合わせる */
+/* 銀行のページの見た目。スマートフォンアプリの形で、上に深緑の夜空、下に主ボタンを置く。角丸は 4px、影は使わない。会話内の画面は card.css で、ホストの配色に合わせる */
 :root{color-scheme:light dark;--r:4px;
---page:light-dark(#eef1f2,#12191b);--bg:light-dark(#fff,#1a2326);--ink:light-dark(#1d282c,#dfe6e7);--soft:light-dark(#56646a,#a9b6ba);
---accent:light-dark(#0f5f63,#63bcbe);--on:light-dark(#fff,#0e1719);--bar:light-dark(#0f5f63,#234649);--barfg:light-dark(#fff,#dfe6e7);
+--page:light-dark(#e4e9ea,#0d1214);--bg:light-dark(#fff,#1a2326);--ink:light-dark(#1d282c,#dfe6e7);--soft:light-dark(#56646a,#a9b6ba);
+--accent:light-dark(#0f5f63,#63bcbe);--on:light-dark(#fff,#0e1719);--night:#0c3b40;--moon:#efe6c8;
 --line:light-dark(#66757b,#8c9ba0);--rule:light-dark(#d3dadc,#334044);
---sand:light-dark(#f1ece5,#2a2723);--warn:light-dark(#fdebe0,#40291d);--warnline:light-dark(#a8552b,#d08a63);--gecko:light-dark(#6e6053,#b8a898)}
+--warn:light-dark(#fdebe0,#40291d);--warnline:light-dark(#a8552b,#d08a63)}
 *{box-sizing:border-box}[hidden]{display:none!important}
-body{margin:0;font:16px/1.7 system-ui,sans-serif;color:var(--ink);background:var(--bg)}
-header{display:flex;align-items:center;gap:.9rem;background:var(--bar);color:var(--barfg);font-size:1.15rem;font-weight:700}
-header .logo{flex:none;width:3.25rem;height:3.25rem;padding:.35rem;background:var(--sand);color:var(--gecko)}
-header .demo{margin-left:auto;padding-right:1rem;font-size:.875rem;font-weight:400}
-button,a.button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:.4rem 1.1rem;border:1px solid var(--accent);border-radius:var(--r);background:var(--accent);color:var(--on);font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
+body{display:grid;place-items:center;min-height:100dvh;margin:0;font:16px/1.6 system-ui,sans-serif;color:var(--ink);background:var(--page)}
+/* 広い画面では中央にアプリの形で置き、狭い画面では全面を使う */
+.app{display:flex;flex-direction:column;width:100%;min-height:100dvh;background:var(--bg)}
+@media (min-width:480px){.app{width:420px;min-height:min(780px,calc(100dvh - 3rem));margin:1.5rem 0;border:1px solid var(--rule);border-radius:var(--r);overflow:clip}}
+header{position:relative;overflow:hidden;flex:none;padding:1rem 1.5rem;background:var(--night);color:#fff}
+.bar{position:relative;display:flex;justify-content:space-between;align-items:baseline;gap:1rem;font-weight:700}.bar span+span{font-size:.875rem;font-weight:400}
+/* 月は文字と重ねない。白い文字が月の上で読めなくなるため */
+.sky{padding-bottom:1.5rem}
+.moon{width:128px;height:128px;margin:.75rem .25rem .5rem auto;border-radius:50%;background:var(--moon);color:var(--night)}.moon .gecko{display:block;width:104px;height:104px;transform:translate(13px,15px)}
+.sky h1,.sky .n{position:relative;margin:0}.sky h1{font-size:1.375rem;line-height:1.4;word-break:auto-phrase;text-wrap:balance}.sky .n+*{margin:0}
+.sky.pay h1{font-size:1rem}.sky .n{white-space:nowrap;font-size:min(3rem,12.5vw);font-weight:600;line-height:1.2;letter-spacing:-.01em;font-variant-numeric:tabular-nums}.sky .n small{margin-left:.25rem;font-size:50%}
+/* ヤモリは、振込が済むと月を横切って進む */
+.moon .gecko{transition:transform 1.4s cubic-bezier(.4,0,.2,1)}.paid .moon .gecko{transform:translate(17px,8px)}
+@media (prefers-reduced-motion:reduce){.moon .gecko{transition:none}}
+main{display:flex;flex:1;flex-direction:column}section,form{display:flex;flex:1;flex-direction:column}
+section{padding:1.5rem 1.5rem 0}section>h1{margin:0 0 .75rem;font-size:1.375rem;line-height:1.4}section>h1:focus{outline:0}p{margin:0 0 1rem}
+.step{margin:0 0 .25rem;color:var(--soft);font-size:.875rem}.steps{display:flex;gap:4px;margin:0 0 1rem}.steps i{flex:1;height:4px;background:var(--rule)}.steps i.on{background:var(--accent)}
+.fine{color:var(--soft);font-size:.875rem}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.6rem 1rem;margin:0 0 1.25rem}dt{color:var(--soft)}dd{margin:0;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+/* 主な操作は、親指の届く下端にまとめる */
+.dock{position:sticky;bottom:0;display:grid;gap:.75rem;margin:auto -1.5rem 0;padding:1rem 1.5rem 1.5rem;background:var(--bg)}
+/* 入力欄がある画面では固定しない。狭い画面で、入力欄を隠すため */
+form .dock{position:static}
+button,a.button{display:inline-flex;align-items:center;justify-content:center;width:100%;min-height:48px;padding:.5rem 1rem;border:1px solid var(--accent);border-radius:var(--r);background:var(--accent);color:var(--on);font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer}
 button.sub,a.sub{border-color:var(--line);background:transparent;color:var(--ink)}button:disabled{opacity:.5;cursor:default}
-input[type=text]{min-height:48px;padding:.4rem .75rem;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--ink);font:inherit}
+label{display:block;margin:0 0 1.25rem;font-weight:600}label select,label input[type=text]{display:block;width:100%;margin-top:.35rem}label small{display:block;color:var(--soft);font-size:.875rem;font-weight:400}
+label.check{display:flex;gap:.75rem;align-items:flex-start;font-weight:400}label.check input{flex:none;width:1.5rem;height:1.5rem;margin:0;accent-color:var(--accent)}
+input[type=text]{min-height:48px;padding:.4rem .75rem;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--ink);font:inherit;font-weight:400}
 /* 標準の矢印は余白の指定が効かず右枠に寄るので、自前で描く */
-select{appearance:none;min-height:48px;padding:.4rem 2.5rem .4rem .75rem;border:1px solid var(--line);border-radius:var(--r);background:linear-gradient(45deg,transparent 50%,currentColor 50%) calc(100% - 1.35rem) 50%/.4rem .4rem no-repeat,linear-gradient(135deg,currentColor 50%,transparent 50%) calc(100% - .95rem) 50%/.4rem .4rem no-repeat,var(--bg);color:var(--ink);font:inherit}
+select{appearance:none;min-height:48px;padding:.4rem 2.5rem .4rem .75rem;border:1px solid var(--line);border-radius:var(--r);background:linear-gradient(45deg,transparent 50%,currentColor 50%) calc(100% - 1.35rem) 50%/.4rem .4rem no-repeat,linear-gradient(135deg,currentColor 50%,transparent 50%) calc(100% - .95rem) 50%/.4rem .4rem no-repeat,var(--bg);color:var(--ink);font:inherit;font-weight:400}
+#msg{margin:0;padding:.7rem 1rem;border:1px solid var(--warnline);border-radius:var(--r);background:var(--warn)}#msg:empty{display:none}
 :focus-visible{outline:3px solid var(--ink);outline-offset:2px}

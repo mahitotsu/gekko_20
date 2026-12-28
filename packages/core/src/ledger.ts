@@ -1,11 +1,13 @@
 /** 複式の仕訳。金額は整数の円で、受け取る側がプラス、出す側がマイナス。1 つの仕訳の合計は必ず 0 になる */
 export type Category =
-  | '給与' | '家賃' | '水道・光熱' | '通信' | '食費' | '日用品' | '交通' | '外食' | '娯楽' | '医療' | '現金' | 'その他';
+  | '給与' | '家賃' | '水道・光熱' | '通信' | '食費' | '日用品' | '交通' | '外食' | '娯楽' | '医療' | '現金' | '振込' | 'その他';
 
 export interface Posting {
   /** 顧客の口座は `acct:<口座の ID>`、銀行の外との出入りは `ext:<相手の種類>` */
   account: string;
   amount: number;
+  /** この口座の明細に出す文。なければ仕訳の文を使う。振込で、送り手と受け手に別々の文を出すためにある */
+  description?: string;
 }
 export interface Journal {
   /** 重複防止の ID。同じ ID の仕訳は 1 回しか記録されない */
@@ -18,8 +20,10 @@ export interface Journal {
 }
 
 export class LedgerError extends Error {
-  constructor(readonly code: 'INVALID' | 'INSUFFICIENT_FUNDS' | 'DUPLICATE_MISMATCH' | 'NO_ACCOUNT', message: string) {
+  readonly code: 'INVALID' | 'INSUFFICIENT_FUNDS' | 'DUPLICATE_MISMATCH' | 'NO_ACCOUNT';
+  constructor(code: LedgerError['code'], message: string) {
     super(message);
+    this.code = code;
     this.name = 'LedgerError';
   }
 }
@@ -37,9 +41,9 @@ export function validate(j: Journal): void {
   if (j.postings.reduce((s, p) => s + p.amount, 0) !== 0) fail('仕訳の合計が 0 になりません');
 }
 
-/** 同じ依頼かどうかを比べるための、仕訳の中身 */
+/** 同じ依頼かどうかを比べるための、仕訳の中身。行ごとの文がない仕訳の値は、記録済みのものと比べるので変えない */
 export const fingerprint = (j: Journal) =>
-  JSON.stringify([j.at, j.description, j.category, j.postings.map((p) => [p.account, p.amount]).sort((a, b) => (a[0]! < b[0]! ? -1 : 1))]);
+  JSON.stringify([j.at, j.description, j.category, j.postings.map((p) => (p.description === undefined ? [p.account, p.amount] : [p.account, p.amount, p.description])).sort((a, b) => (a[0]! < b[0]! ? -1 : 1))]);
 
 export interface Line { journalId: string; at: string; description: string; category: Category; amount: number; balance: number }
 
@@ -53,7 +57,7 @@ export function applyTo(accountId: string, opening: number, journals: Journal[])
     if (!p) throw new LedgerError('INVALID', '口座に関係のない仕訳です');
     balance += p.amount;
     if (balance < 0) throw new LedgerError('INSUFFICIENT_FUNDS', '残高が足りません');
-    lines.push({ journalId: j.id, at: j.at, description: j.description, category: j.category, amount: p.amount, balance });
+    lines.push({ journalId: j.id, at: j.at, description: p.description ?? j.description, category: j.category, amount: p.amount, balance });
   }
   return { lines, balance };
 }
