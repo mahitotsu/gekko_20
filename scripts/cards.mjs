@@ -69,7 +69,7 @@ const problems = [];
 const FULL = { serverTools: {}, openLinks: {}, message: { text: {} }, updateModelContext: { text: {} } };
 /** カードをホストに載せる。tool は、カードからのツールの呼び出しに答える関数 */
 async function card(name, data, { width = 640, dark = false, calm = false, caps = FULL, modes = ['inline', 'fullscreen'], tool, isError } = {}) {
-  const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme: dark ? 'dark' : 'light', reducedMotion: calm ? 'reduce' : 'no-preference' });
+  const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch: width < 480, colorScheme: dark ? 'dark' : 'light', reducedMotion: calm ? 'reduce' : 'no-preference' });
   page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') problems.push(`${name}: ${m.text()}`); });
   // 額縁は claude.ai のカードの面に合わせた見当の色
@@ -94,20 +94,22 @@ async function inspect(p, label, target = p.frames()[1] ?? p) {
     const outside = [...document.querySelectorAll('body *')].filter((e) => seen(e) && !e.closest('svg,.moon') && (e.getBoundingClientRect().right > innerWidth + 0.5 || e.getBoundingClientRect().left < -0.5));
     return {
       over: document.documentElement.scrollWidth - innerWidth, outside: outside.map((e) => e.outerHTML.slice(0, 80)),
-      small: [...document.querySelectorAll('button,a.button')].filter((e) => seen(e) && e.getBoundingClientRect().height < 44).map((e) => e.textContent),
+      small: [...document.querySelectorAll('button,a.button')].filter((e) => seen(e) && e.getBoundingClientRect().height < (matchMedia('(pointer:fine)').matches && document.querySelector('.head') ? 36 : 44)).map((e) => e.textContent),
       // 文字、ヤモリ、線の先端が重なっていないか
       touching: (() => {
         const things = [...document.querySelectorAll('.chart span,.chart .gecko,.dot,.sky h1,.sky .n,.moon,.bar span')].filter((e) => seen(e) && getComputedStyle(e).visibility !== 'hidden');
         const box = (e) => e.getBoundingClientRect(), name = (e) => e.id || e.getAttribute('class') || e.tagName;
         return things.flatMap((a, i) => things.slice(i + 1).filter((b) => !a.contains(b) && !b.contains(a) && box(a).left < box(b).right && box(b).left < box(a).right && box(a).top < box(b).bottom && box(b).top < box(a).bottom).map((b) => `${name(a)}/${name(b)}`));
       })(),
+      coarse: matchMedia('(pointer:coarse)').matches,
       marks: document.querySelectorAll('.head .mark').length,
       actions: [...document.querySelectorAll('.act button')].filter(seen).length,
     };
   });
   assert.ok(r.over <= 0 && !r.outside.length, `${label}: はみ出し ${JSON.stringify(r)}`);
-  assert.deepEqual(r.small, [], `${label}: 44px より低いボタン`);
+  assert.deepEqual(r.small, [], `${label}: 低すぎるボタン（指なら 44px、会話のカードをマウスで使うなら 36px）`);
   assert.deepEqual(r.touching, [], `${label}: 重なり`);
+  if (target !== p) assert.equal(r.coarse, p.viewportSize().width < 480, `${label}: 指で押す端末の再現`);
   assert.equal(r.marks, target === p ? 0 : 1, `${label}: 銀行の印`);
   assert.ok(r.actions <= 2, `${label}: 下の操作が ${r.actions} 個`);
   if (shots) await p.screenshot({ path: `${shots}/${label}.png`, fullPage: true });

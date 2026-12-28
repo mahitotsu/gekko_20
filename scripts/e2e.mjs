@@ -154,6 +154,7 @@ try {
       const page = (await rpc(MCP, token, 'resources/read', { uri }, v)).body.result?.contents[0];
       assert.equal(page?.mimeType, 'text/html;profile=mcp-app');
       assert.match(page.text, /ゲッコー銀行（ダミー）/);
+      assert.equal(page._meta.ui.domain, `${createHash('sha256').update(MCP).digest('hex').slice(0, 32)}.claudemcpcontent.com`);
       size += page.text.length;
     }
     ok(`MCP ${v}: ツール名、_meta.ui、画面が欠けずに届く`, `画面 5 種類、${size} 文字`);

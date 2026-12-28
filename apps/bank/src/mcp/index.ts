@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { McpServer, createMcpHandler, type McpRequestContext } from '@modelcontextprotocol/server';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
@@ -49,6 +50,9 @@ function monthsOf(a: Account, today: string): string[] {
   return out;
 }
 
+/** 画面の置き場所。会話が変わっても同じにするための、claude.ai の決まった形。コネクタの URL と 1 文字でも違うと、画面が出なくなる */
+const viewDomain = `${createHash('sha256').update(resource).digest('hex').slice(0, 32)}.claudemcpcontent.com`;
+
 function build(ctx: McpRequestContext): McpServer {
   const userId = ctx.authInfo!.extra!.sub as string;
   const server = new McpServer({ name: 'gekko-bank', title: 'ゲッコー銀行（ダミー）', version: '0.1.0', icons: [{ src: icon, mimeType: 'image/png', sizes: ['128x128'] }] }, {
@@ -60,7 +64,7 @@ function build(ctx: McpRequestContext): McpServer {
     ['残高', BALANCE, balanceHtml], ['明細', TRANSACTIONS, transactionsHtml], ['機能一覧', MENU, menuHtml], ['振込先', PAYEES, payeesHtml], ['振込', TRANSFER, transferHtml],
   ] as const) {
     registerAppResource(server, name, uri, { mimeType: RESOURCE_MIME_TYPE }, async () => ({
-      contents: [{ uri, mimeType: RESOURCE_MIME_TYPE, text, _meta: { ui: { prefersBorder: true } } }],
+      contents: [{ uri, mimeType: RESOURCE_MIME_TYPE, text, _meta: { ui: { prefersBorder: true, domain: viewDomain } } }],
     }));
   }
 
