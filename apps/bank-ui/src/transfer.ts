@@ -4,6 +4,8 @@ type Status = 'PENDING' | 'DONE' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSE
 interface Transfer {
   id: string; name: string; bank: string; last4: string; fromLast4: string; amount: number; fee: number;
   status: Status; doneAt?: string; balanceAfter?: number; approveUrl?: string;
+  /** 「スマホ」の小窓が開いていて、知らせが届くか */
+  phone?: boolean;
 }
 const TITLE: Record<Status, string> = {
   PENDING: 'この内容で振り込みますか', DONE: '振り込みました', CANCELLED: '取り消しました', FAILED: '振り込めませんでした', EXPIRED: '承認の期限が切れました', SUPERSEDED: 'この振込は使えません',
@@ -48,11 +50,11 @@ function render() {
   $('fee').textContent = money(x.fee);
   $('k3').hidden = $('v3').hidden = x.balanceAfter === undefined;
   if (x.balanceAfter !== undefined) $('v3').textContent = money(x.balanceAfter);
-  if (known) $('note').textContent = NOTE[x.status];
+  if (known) $('note').textContent = x.status === 'PENDING' && x.phone ? 'スマホに知らせました。スマホで承認すると、この画面が変わります。' : NOTE[x.status];
   const talk = canSay(app);
   if (!known) { button('main', undefined); button('second', undefined); return; }
   if (x.status === 'PENDING') {
-    button('main', '銀行のページで承認する', () => void approve());
+    button('main', x.phone ? '別のタブで承認する' : '銀行のページで承認する', () => void approve());
     button('second', talk ? '修正する' : '取り消す', () => void revise());
   } else {
     // 済んだ後は、主ボタンの色を使わない
@@ -60,7 +62,7 @@ function render() {
     button('second', !talk ? undefined : done ? '同じ相手にもう一度' : x.status === 'SUPERSEDED' ? undefined : 'もう一度用意する',
       () => void say(app, done ? `${who(x)}にもう一度振り込みたい` : `${who(x)}への ${money(x.amount)}の振込を、もう一度用意して`));
   }
-  $('main').className = done ? 'sub' : '';
+  $('main').className = done || x.phone ? 'sub' : '';
 }
 
 async function call(name: 'get_transfer' | 'cancel_transfer'): Promise<boolean> {
@@ -68,7 +70,7 @@ async function call(name: 'get_transfer' | 'cancel_transfer'): Promise<boolean> 
   if (r.isError || !r.structuredContent) return false;
   const next = r.structuredContent as unknown as Transfer;
   const changed = known && next.status !== t!.status;
-  const redraw = !known || changed;
+  const redraw = !known || changed || next.phone !== t!.phone;
   t = next; known = true;
   if (redraw) render();
   if (changed) await app.updateModelContext({ content: [{ type: 'text', text: `${who(t)}への ${money(t.amount)} の振込: ${TITLE[t.status]}。画面に表示済み。` }] }).catch(() => {});

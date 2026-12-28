@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { accountOf, balanceOf, linesOf, type Account } from '../lib/bank.ts';
 import { env } from '../lib/db.ts';
 import { fromResponse, toRequest, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
-import { BANKS, MAX_AMOUNT, TransferError, balanceAfter, cancelTransfer, getTransfer, payeesOf, prepareTransfer, type Payee, type Transfer, type TransferStatus } from '../lib/transfers.ts';
+import { BANKS, MAX_AMOUNT, TransferError, balanceAfter, cancelTransfer, getTransfer, payeesOf, phoneActive, prepareTransfer, type Payee, type Transfer, type TransferStatus } from '../lib/transfers.ts';
 import { addDays, addMonths, lastDayOf, monthOf, nowJst, todayJst, SAMPLE_MONTHS, type Line } from '@gekko/core';
 import balanceHtml from '../../../bank-ui/dist/balance.html';
 import menuHtml from '../../../bank-ui/dist/menu.html';
@@ -197,7 +197,7 @@ function build(ctx: McpRequestContext): McpServer {
     try {
       const { transfer: t, balance } = await prepareTransfer(userId, payeeId ? { payeeId } : { bank: bank!, number: accountNumber! }, amount);
       return {
-        content: [{ type: 'text' as const, text: `${t.name}（${t.bank} 末尾 ${t.number.slice(-4)}）への ${yen(amount)} の振込を用意し、確認画面を表示済み。まだお金は動いていない。利用者が 5 分以内に銀行のページで承認すると、振り込まれる。` }],
+        content: [{ type: 'text' as const, text: `${t.name}（${t.bank} 末尾 ${t.number.slice(-4)}）への ${yen(amount)} の振込を用意し、確認画面を表示済み。まだお金は動いていない。利用者が 5 分以内に、銀行のページか、開いていれば「スマホ」の画面で承認すると、振り込まれる。` }],
         structuredContent: publicTransfer(t, 'PENDING', balance - amount),
       };
     } catch (e) {
@@ -215,10 +215,11 @@ function build(ctx: McpRequestContext): McpServer {
     const r = await ownTransfer(id);
     if (!r) return error('振込が見つかりません。');
     const { transfer: t, status } = r;
-    const balance = status === 'PENDING' ? (await balanceOf(t.accountId)) - t.amount : await balanceAfter(t);
+    const pending = status === 'PENDING';
+    const [balance, phone] = await Promise.all([pending ? balanceOf(t.accountId).then((b) => b - t.amount) : balanceAfter(t), pending && phoneActive(userId)]);
     return {
       content: [{ type: 'text' as const, text: status }],
-      structuredContent: { ...publicTransfer(t, status, balance), approveUrl: status === 'PENDING' ? `${issuer}/approve/${t.id}` : undefined },
+      structuredContent: { ...publicTransfer(t, status, balance), phone, approveUrl: pending ? `${issuer}/approve/${t.id}` : undefined },
     };
   };
   const byId = { id: z.string().max(64) };

@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { accountOf, balanceOf, linesOf, openAccount, type Account } from './bank.ts';
 import { db } from './db.ts';
 import { audit, createTestTable } from './testing.ts';
-import { OWN_BANK, balanceAfter, cancelTransfer, challengeOf, executeTransfer, getTransfer, payeesOf, prepareTransfer } from './transfers.ts';
+import { OWN_BANK, balanceAfter, cancelTransfer, challengeOf, executeTransfer, getTransfer, latestTransfer, markPhone, payeesOf, phoneActive, prepareTransfer } from './transfers.ts';
 
 const decl = { purpose: '生計費の決済', occupation: '会社員' };
 let n = 0;
@@ -80,6 +80,33 @@ describe('振込', () => {
     expect(await executeTransfer({ ...big, amount: before + 1 })).toBe('FAILED');
     expect(await balanceOf(a.accountId)).toBe(before);
     await audit();
+  });
+  it('小窓に知らせるのは、本人が最後に用意した 1 件だけ。済み、取り消し、期限切れは承認待ちにならない', async () => {
+    const [a, b] = [await person('甲'), await person('乙')];
+    const latest = async (x: Account) => { const l = await latestTransfer(x.userId); return l && [l.transfer.id, l.status]; };
+    expect(await latest(a)).toBeUndefined();
+    await prepareTransfer(a.userId, other, 1);
+    const two = (await prepareTransfer(a.userId, other, 2)).transfer;
+    expect(await latest(a)).toEqual([two.id, 'PENDING']);
+    expect(await latest(b)).toBeUndefined();
+    await executeTransfer(two);
+    expect(await latest(a)).toEqual([two.id, 'DONE']);
+    const three = (await prepareTransfer(a.userId, other, 3)).transfer;
+    await cancelTransfer(three.id);
+    expect(await latest(a)).toEqual([three.id, 'CANCELLED']);
+    const four = (await prepareTransfer(a.userId, other, 4)).transfer;
+    await patch(four.id, 'expiresAt', 1);
+    expect(await latest(a)).toEqual([four.id, 'EXPIRED']);
+  });
+  it('小窓は、知らせが 30 秒途絶えるか閉じると、動いていないと見なす', async () => {
+    const [a, b] = [await person('甲'), await person('乙')];
+    expect(await phoneActive(a.userId)).toBe(false);
+    await markPhone(a.userId, true);
+    expect([await phoneActive(a.userId), await phoneActive(b.userId)]).toEqual([true, false]);
+    await db.send(new UpdateCommand({ TableName: process.env.BANK_TABLE, Key: { pk: `USER#${a.userId}`, sk: 'PHONE' }, UpdateExpression: 'SET seenAt = seenAt - :s', ExpressionAttributeValues: { ':s': 32 } }));
+    expect(await phoneActive(a.userId)).toBe(false);
+    await markPhone(a.userId, true); await markPhone(a.userId, false);
+    expect(await phoneActive(a.userId)).toBe(false);
   });
   it('保存した内容が変わると、署名の対象が変わり、前の内容での実行も通らない', async () => {
     const a = await person('甲');

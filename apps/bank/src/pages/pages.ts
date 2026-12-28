@@ -8,20 +8,22 @@ const DEMO = 'ダミー（実在しません）';
 const bar = `<div class="bar"><span>ゲッコー銀行</span><span>${DEMO}</span></div>`;
 const moon = `<div class="moon">${gecko}</div>`;
 /** 夜空に用件を大きく出す見出し。amount があれば、金額を主役にする */
-const sky = (heading: string, amount?: number) => `<header class="sky${amount === undefined ? '' : ' pay'}">${bar}${moon}<div><h1 tabindex="-1" id="heading">${esc(heading)}</h1>${
-  amount === undefined ? '' : `<div class="n">${amount.toLocaleString('ja-JP')}<small>円</small></div>`}</div></header>`;
+const sky = (heading: string, amount?: number, id = 'heading') => `<header class="sky${amount === undefined ? '' : ' pay'}">${bar}${moon}<div><h1 tabindex="-1" id="${id}">${esc(heading)}</h1>${
+  amount === undefined ? '' : `<div class="n" id="amount">${amount.toLocaleString('ja-JP')}<small>円</small></div>`}</div></header>`;
 
 /** スマートフォンアプリの形。後でホーム画面に追加して使うときも、同じ URL と同じ画面を使う */
-const layout = (title: string, header: string, body: string) => `<!doctype html>
+const layout = (title: string, header: string, body: string, over = '') => `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} - ゲッコー銀行（ダミー）</title><link rel="icon" type="image/svg+xml" href="/assets/logo.svg"><style>
 ${theme}
-</style></head><body><div class="app">${header}<main>${body}</main></div></body></html>`;
+</style></head><body><div class="app">${header}<main>${body}</main>${over}</div></body></html>`;
 const MSG = '<p id="msg" role="status"></p>';
 
 const script = (js: string) => `<script type="module" src="/assets/webauthn.js"></script><script type="module">
 // 知らせは、今見えているボタンのすぐ上に出す
-const msg=(t)=>{const m=document.querySelector('#msg');document.querySelector('section:not([hidden]) .dock')?.prepend(m);m.textContent=t};
+// root は、いま操作している画面。小窓では、せり上がった承認画面に切り替わる
+let root=document;
+const msg=(t)=>{const m=root.querySelector('#msg');root.querySelector('section:not([hidden]) .dock')?.prepend(m);m.textContent=t};
 const post=async(u,b)=>{const r=await fetch(u,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b??{})});const j=await r.json();if(!r.ok)throw new Error(j.error);return j};
 const busy=async(f)=>{const bs=[...document.querySelectorAll('button')];bs.forEach(b=>b.disabled=true);try{await f()}catch(e){msg(e.name==='NotAllowedError'?'操作が取り消されました。もう一度お試しください。':e.message);bs.forEach(b=>b.disabled=false)}};
 // 閉じるのを許さないブラウザでは、押しても何も起きないように見えるので、手で閉じるよう案内する
@@ -70,16 +72,74 @@ try{location.href=(await post(base+'/verify',r)).next}catch(e){msg('');throw e}}
 `)}`);
 
 export interface ApproveView { id: string; name: string; bank: string; last4: string; fromLast4: string; amount: number; minutes: number }
-export const approvePage = (t: ApproveView) => layout('振込の承認', sky('この振込を承認しますか', t.amount), `
-<section><dl><dt>振込先</dt><dd><strong>${esc(t.name)}</strong></dd><dt>銀行・口座</dt><dd>${esc(t.bank)} …${esc(t.last4)}</dd>
-<dt>振込元</dt><dd>普通預金 …${esc(t.fromLast4)}</dd><dt>手数料</dt><dd>0円</dd><dt id="k">承認の期限</dt><dd id="v">あと約${t.minutes}分</dd></dl>
-<p id="after" hidden>このタブを閉じて、Claude の会話に戻ってください。会話の中の画面も「振り込みました」に変わります。</p>
-<div class="dock">${MSG}<button id="ok">パスキーで承認</button>${closeButton('承認せずに閉じる')}</div></section>${script(`
-const q=(s)=>document.querySelector(s);
-q('#ok').onclick=()=>busy(async()=>{const o=await post('/approve/${esc(t.id)}/options');const r=await gekko.startAuthentication({optionsJSON:o});const d=await post('/approve/${esc(t.id)}/verify',r);
-msg('');q('#heading').textContent=document.title='振り込みました';q('header').classList.add('paid');q('#ok').remove();q('#after').hidden=false;q('#k').textContent='日時';q('#v').textContent=d.doneAt;
-const c=q('[data-close]');c.textContent='このタブを閉じる';c.disabled=false;q('#heading').focus()});
+/** 承認の中身。タブで開くページと、「スマホ」の小窓で共通に使う */
+const approval = (t: ApproveView, close: string) => ({
+  header: sky('この振込を承認しますか', t.amount),
+  body: `<section><dl><dt>振込先</dt><dd><strong id="to">${esc(t.name)}</strong></dd><dt>銀行・口座</dt><dd id="bank">${esc(t.bank)} …${esc(t.last4)}</dd>
+<dt>振込元</dt><dd id="from">普通預金 …${esc(t.fromLast4)}</dd><dt>手数料</dt><dd>0円</dd><dt id="k">承認の期限</dt><dd id="v">あと約${t.minutes}分</dd></dl>
+<p id="after" hidden></p><div class="dock">${MSG}<button id="ok">パスキーで承認</button>${close}</div></section>`,
+});
+/** パスキーで署名し、済んだら同じ画面を結果に変える */
+const APPROVE_JS = `const q=(s)=>root.querySelector(s);
+const approve=async(id,after,label)=>{const o=await post('/approve/'+id+'/options');const r=await gekko.startAuthentication({optionsJSON:o});const d=await post('/approve/'+id+'/verify',r);
+msg('');q('#heading').textContent=document.title='振り込みました';q('header').classList.add('paid');q('#ok').remove();q('#after').hidden=false;q('#after').textContent=after;q('#k').textContent='日時';q('#v').textContent=d.doneAt;
+const c=q('.dock button');c.textContent=label;document.querySelectorAll('button').forEach(b=>b.disabled=false);q('#heading').focus()};`;
+
+export const approvePage = (t: ApproveView) => {
+  const a = approval(t, closeButton('承認せずに閉じる'));
+  return layout('振込の承認', a.header, a.body + script(`${APPROVE_JS}
+q('#ok').onclick=()=>busy(()=>approve('${esc(t.id)}','このタブを閉じて、Claude の会話に戻ってください。会話の中の画面も「振り込みました」に変わります。','このタブを閉じる'));
+`));
+};
+
+/** 「スマホ」の小窓を開くページ。小窓を開けないブラウザでは、同じ画面をこのタブで開く */
+export const phoneStartPage = () => layout('スマホの画面', sky('会話の横に、スマホの画面を置きます'), `
+<section><p>振込を用意すると、スマホの画面に知らせが届き、そのまま承認できます。技術検証用に、スマホアプリの動きをパソコンの小窓で再現したものです。</p>
+<p>claude.ai の窓を少し狭めて、横に並べてください。最大化すると、小窓が裏に隠れます。</p>
+<div class="dock">${MSG}<button id="start">スマホの画面を開く</button></div></section>${script(`
+document.querySelector('#start').onclick=()=>{const h=Math.min(820,screen.availHeight-80);
+const w=window.open('/phone/app','gekko-phone','popup,width=420,height='+h+',left='+Math.max(screen.availWidth-440,0)+',top=40');
+if(w){w.focus();msg('開きました。スマホの画面でログインしてください。このタブは閉じてかまいません。')}else location.href='/phone/app'};
 `)}`);
+
+export const phoneLoginPage = () => layout('スマホ', sky('ログインすると、振込の知らせが届きます'), `
+<section><p>2 時間たつとログアウトします。ログインしただけでは、お金は動きません。振込のたびに、パスキーで承認します。</p>
+<div class="dock">${MSG}<button id="login">パスキーでログイン</button></div></section>${script(`
+document.querySelector('#login').onclick=()=>busy(async()=>{const o=await post('/phone/login/options');const response=await gekko.startAuthentication({optionsJSON:o});await post('/phone/login/verify',{challenge:o.challenge,response});location.replace('/phone/app')});
+`)}`);
+
+/** 待ち受けの画面。知らせが届くと、承認の画面がせり上がる */
+export const phonePage = () => {
+  const a = approval({ id: '', name: '', bank: '', last4: '', fromLast4: '', amount: 0, minutes: 0 }, '<button type="button" class="sub" id="later">承認せずに閉じる</button>');
+  return layout('スマホ', sky('振込の知らせを待っています', undefined, 'waiting'), `
+<section id="standby"><p>Claude の会話で振込を用意すると、ここに知らせが届きます。</p><p id="news" role="status"></p>
+<div class="dock">${MSG}<button type="button" class="sub" id="logout">ログアウト</button></div></section>`,
+  `<button type="button" id="notice" hidden><b>振込の承認</b><span id="summary"></span></button><div id="sheet" role="dialog" aria-modal="true" aria-labelledby="heading" hidden></div>
+<template id="approval">${a.header}<main>${a.body}</main></template>${script(`${APPROVE_JS}
+const $=(s)=>document.querySelector(s),sheet=$('#sheet'),notice=$('#notice'),behind=[$('.app>header'),$('.app>main')];
+const WHY={CANCELLED:'会話で取り消されました。お金は動いていません。',EXPIRED:'承認の期限が切れました。お金は動いていません。',FAILED:'振り込めませんでした。お金は動いていません。',DONE:'ほかの画面で承認され、振り込みました。'};
+let now,done,open=false,paid=false,working=false,timer,rise,beat=0,failed=0;
+const title=(t)=>{document.title=t+' - ゲッコー銀行（ダミー）'};
+const down=(why)=>{clearTimeout(rise);const had=open;open=paid=false;root=document;sheet.classList.remove('up');sheet.hidden=true;behind.forEach(e=>e.inert=false);$('#news').textContent=why??'';title('スマホ');if(had)$('#waiting').focus()};
+const up=()=>{clearTimeout(rise);if(open||!now)return;const t=now;open=true;notice.hidden=true;sheet.replaceChildren($('#approval').content.cloneNode(true));root=sheet;
+q('#amount').firstChild.data=t.amount.toLocaleString('ja-JP');q('#to').textContent=t.name;q('#bank').textContent=t.bank+' …'+t.last4;q('#from').textContent='普通預金 …'+t.fromLast4;q('#v').textContent='あと約'+t.minutes+'分';
+q('#ok').onclick=()=>{working=true;busy(async()=>{await approve(t.id,'会話の中の画面も「振り込みました」に変わります。','閉じる');paid=true;done=t.id;now=undefined}).finally(()=>{working=false})};
+q('#later').onclick=()=>{const wait=!paid;down();if(wait)notice.hidden=false};
+behind.forEach(e=>e.inert=true);sheet.hidden=false;sheet.offsetHeight;sheet.classList.add('up');title('振込の承認');q('#heading').focus()};
+notice.onclick=up;
+const arrive=(t)=>{down();now=t;$('#summary').textContent=t.name+' さんへ '+t.amount.toLocaleString('ja-JP')+'円';notice.hidden=false;$('#news').textContent='振込の承認の知らせが届きました。';rise=setTimeout(up,1200)};
+// 見えていない間は止め、見えたらすぐ確かめる
+const poll=async()=>{clearTimeout(timer);if(document.hidden)return;
+try{const r=await fetch('/phone/next',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({beat:Date.now()-beat>=20000})});
+if(r.status===401)return location.reload();if(!r.ok)throw new Error();if(Date.now()-beat>=20000)beat=Date.now();if(failed>=3)$('#news').textContent='';failed=0;const n=await r.json();
+if(!working){if(n.transfer&&n.id!==done){if(n.id!==now?.id)arrive(n.transfer);else{now=n.transfer;if(open)q('#v').textContent='あと約'+now.minutes+'分'}}else if(now){now=undefined;notice.hidden=true;down(WHY[n.status])}}
+}catch{if(++failed===3)$('#news').textContent='銀行につながりません。もう一度試しています。'}
+timer=setTimeout(poll,failed?5000:2000)};
+document.addEventListener('visibilitychange',poll);
+$('#logout').onclick=()=>busy(async()=>{await post('/phone/logout');location.reload()});
+poll();
+`)}`);
+};
 
 export const messagePage = (title: string, text: string) =>
   layout(title, sky(title), `<section><p>${esc(text)}</p><div class="dock">${MSG}${closeButton('このタブを閉じる')}</div></section>${script('')}`);

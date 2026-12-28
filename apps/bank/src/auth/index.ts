@@ -5,11 +5,11 @@ import { NameTakenError, accountOf, assertNameFree, openAccount } from '../lib/b
 import { env, now } from '../lib/db.ts';
 import { nodeBridge, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
 import { parseDeclaration, parseTestName, readIcChip } from '../lib/opening.ts';
-import { challengeOf, executeTransfer, getTransfer, type TransferStatus } from '../lib/transfers.ts';
-import { approvePage, loginPage, messagePage, openPage } from '../pages/pages.ts';
+import { challengeOf, executeTransfer, getTransfer, latestTransfer, markPhone, type Transfer, type TransferStatus } from '../lib/transfers.ts';
+import { approvePage, loginPage, messagePage, openPage, phoneLoginPage, phonePage, phoneStartPage } from '../pages/pages.ts';
 import { authenticationOptions, finishRegistration, registrationOptions, verifyPasskey } from './passkey.ts';
 import { bankResource, createProvider } from './provider.ts';
-import { getOpening, putChallenge, putOpening, takeChallenge } from './store.ts';
+import { PHONE_TTL, createPhoneSession, endPhoneSession, getOpening, phoneUser, putChallenge, putOpening, takeChallenge } from './store.ts';
 import logoSvg from '../../dist/logo.svg.txt';
 import webauthnJs from '../../dist/webauthn.js.txt';
 
@@ -103,6 +103,51 @@ async function open(provider: Provider, host: string, uid: string, step: string,
   return json(res, { next: await completeLogin(provider, req, res, o.userId) });
 }
 
+const viewOf = (t: Transfer) => ({
+  id: t.id, name: t.name, bank: t.bank, last4: t.number.slice(-4), fromLast4: t.fromLast4, amount: t.amount, minutes: Math.ceil((t.expiresAt - now()) / 60),
+});
+
+// __Host- を付けると、ほかのドメインやパスからは書き換えられない
+const PHONE_COOKIE = '__Host-gekko-phone';
+const phoneCookie = (token: string, age: number) => `${PHONE_COOKIE}=${token}; Path=/; Max-Age=${age}; Secure; HttpOnly; SameSite=Strict`;
+
+/** 会話の横に置く「スマホ」の小窓。ログインでできるのは、自分の承認待ちの振込を見ることだけ。承認には、振込ごとの署名が要る */
+async function phone(host: string, path: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  const get = req.method === 'GET', post = req.method === 'POST';
+  const token = req.headers.cookie?.split(/; */).find((c) => c.startsWith(`${PHONE_COOKIE}=`))?.slice(PHONE_COOKIE.length + 1);
+  const user = async () => (token ? phoneUser(token) : undefined);
+  if (get && path === '/phone') html(res, phoneStartPage());
+  else if (get && path === '/phone/app') html(res, (await user()) ? phonePage() : phoneLoginPage());
+  else if (post && path === '/phone/login/options') {
+    await readJson(req);
+    const o = await authenticationOptions(host);
+    await putChallenge(`phone#${o.challenge}`, { challenge: o.challenge });
+    json(res, o);
+  } else if (post && path === '/phone/login/verify') {
+    const body = await readJson(req);
+    const c = typeof body?.challenge === 'string' && body.challenge.length < 200 ? await takeChallenge(`phone#${body.challenge}`) : undefined;
+    if (!c) throw new HttpError(400, '時間切れです。もう一度お試しください。');
+    const userId = await verifyPasskey(host, c.challenge, body.response);
+    if (!(await accountOf(userId))) throw new HttpError(403, '口座がまだありません。先に、Claude からゲッコー銀行に接続して口座を開設してください。');
+    res.setHeader('set-cookie', phoneCookie(await createPhoneSession(userId), PHONE_TTL));
+    json(res, { ok: true });
+  } else if (post && path === '/phone/next') {
+    const body = await readJson(req);
+    const userId = await user();
+    if (!userId) throw new HttpError(401, 'もう一度ログインしてください。');
+    if (body?.beat === true) await markPhone(userId, true);
+    const latest = await latestTransfer(userId);
+    json(res, latest ? { id: latest.transfer.id, status: latest.status, transfer: latest.status === 'PENDING' ? viewOf(latest.transfer) : undefined } : {});
+  } else if (post && path === '/phone/logout') {
+    await readJson(req);
+    const userId = await user();
+    if (userId) { await endPhoneSession(token!); await markPhone(userId, false); }
+    res.setHeader('set-cookie', phoneCookie('', 0));
+    json(res, { ok: true });
+  } else return false;
+  return true;
+}
+
 /** 承認待ちでない振込を開いたときの知らせ */
 const CLOSED: Record<Exclude<TransferStatus, 'PENDING'>, string> = {
   DONE: 'この振込は、もう済んでいます。', CANCELLED: 'この振込は取り消されています。お金は動いていません。', EXPIRED: '承認の期限が切れました。お金は動いていません。Claude の会話からやり直してください。',
@@ -148,9 +193,7 @@ async function route(provider: Provider, host: string, req: IncomingMessage, res
     const { transfer: t, status } = found;
     if (status !== 'PENDING') throw new HttpError(409, CLOSED[status]);
     if (get && !step) {
-      return html(res, approvePage({
-        id: t.id, name: t.name, bank: t.bank, last4: t.number.slice(-4), fromLast4: t.fromLast4, amount: t.amount, minutes: Math.ceil((t.expiresAt - now()) / 60),
-      }));
+      return html(res, approvePage(viewOf(t)));
     }
     if (post && step === 'options') {
       await readJson(req);
@@ -165,6 +208,8 @@ async function route(provider: Provider, host: string, req: IncomingMessage, res
       return json(res, { doneAt: `${Number(at.slice(5, 7))}月${Number(at.slice(8, 10))}日 ${at.slice(11, 16)}` });
     }
   }
+
+  if (path.startsWith('/phone') && await phone(host, path, req, res)) return;
 
   await provider.callback()(req, res);
 }

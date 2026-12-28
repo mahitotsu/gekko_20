@@ -7,7 +7,7 @@
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{display:grid;place-items:center;min-height:100dvh;margin:0;font:16px/1.6 system-ui,sans-serif;color:var(--ink);background:var(--page)}
 /* 広い画面では中央にアプリの形で置き、狭い画面では全面を使う */
-.app{display:flex;flex-direction:column;width:100%;min-height:100dvh;background:var(--bg)}
+.app{position:relative;display:flex;flex-direction:column;width:100%;min-height:100dvh;background:var(--bg)}
 @media (min-width:480px){.app{width:420px;min-height:min(780px,calc(100dvh - 3rem));margin:1.5rem 0;border:1px solid var(--rule);border-radius:var(--r);overflow:clip}}
 header{position:relative;overflow:hidden;flex:none;padding:1rem 1.5rem;background:var(--night);color:#fff}
 .bar{position:relative;display:flex;justify-content:space-between;align-items:baseline;gap:1rem;font-weight:700}.bar span+span{font-size:.875rem;font-weight:400}
@@ -20,7 +20,7 @@ header{position:relative;overflow:hidden;flex:none;padding:1rem 1.5rem;backgroun
 .moon .gecko{transition:transform 1.4s cubic-bezier(.4,0,.2,1)}.paid .moon .gecko{transform:translate(17px,8px)}
 @media (prefers-reduced-motion:reduce){.moon .gecko{transition:none}}
 main{display:flex;flex:1;flex-direction:column}section,form{display:flex;flex:1;flex-direction:column}
-section{padding:1.5rem 1.5rem 0}section>h1{margin:0 0 .75rem;font-size:1.375rem;line-height:1.4}section>h1:focus{outline:0}p{margin:0 0 1rem}
+section{padding:1.5rem 1.5rem 0}section>h1{margin:0 0 .75rem;font-size:1.375rem;line-height:1.4}section>h1:focus,.sky h1:focus{outline:0}p{margin:0 0 1rem}
 .step{margin:0 0 .25rem;color:var(--soft);font-size:.875rem}.steps{display:flex;gap:4px;margin:0 0 1rem}.steps i{flex:1;height:4px;background:var(--rule)}.steps i.on{background:var(--accent)}
 .fine{color:var(--soft);font-size:.875rem}
 dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.6rem 1rem;margin:0 0 1.25rem}dt{color:var(--soft)}dd{margin:0;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
@@ -37,3 +37,10 @@ input[type=text]{min-height:48px;padding:.4rem .75rem;border:1px solid var(--lin
 select{appearance:none;min-height:48px;padding:.4rem 2.5rem .4rem .75rem;border:1px solid var(--line);border-radius:var(--r);background:linear-gradient(45deg,transparent 50%,currentColor 50%) calc(100% - 1.35rem) 50%/.4rem .4rem no-repeat,linear-gradient(135deg,currentColor 50%,transparent 50%) calc(100% - .95rem) 50%/.4rem .4rem no-repeat,var(--bg);color:var(--ink);font:inherit;font-weight:400}
 #msg{margin:0;padding:.7rem 1rem;border:1px solid var(--warnline);border-radius:var(--r);background:var(--warn)}#msg:empty{display:none}
 :focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+/* 「スマホ」の小窓。知らせは上から、承認の画面は下から出る */
+#notice{position:absolute;z-index:1;top:.75rem;left:.75rem;right:.75rem;display:block;width:auto;padding:.7rem 1rem;border-color:var(--line);background:var(--bg);color:var(--ink);font-weight:400;text-align:left;animation:drop .3s ease-out}#notice b,#notice span{display:block;overflow-wrap:anywhere}
+@keyframes drop{from{transform:translateY(-120%)}}
+#sheet{position:fixed;z-index:2;inset:0;display:flex;flex-direction:column;overflow:auto;background:var(--bg);transform:translateY(100%);transition:transform .45s cubic-bezier(.2,.8,.2,1)}#sheet.up{transform:none}
+@media (min-width:480px){#sheet{position:absolute}}
+#news{min-height:1.6em}
+@media (prefers-reduced-motion:reduce){#notice{animation:none}#sheet{transition:none}}

@@ -1,5 +1,5 @@
 /** 認証用テーブル。認証サーバーの Lambda だけが読み書きする */
-import { generateKeyPair, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPair, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { DeleteCommand, GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { Adapter, AdapterPayload, JWK } from 'oidc-provider';
@@ -133,3 +133,17 @@ export async function getOpening(uid: string): Promise<Opening | undefined> {
   const r = await db.send(new GetCommand({ TableName: T(), Key: openingKey(uid), ConsistentRead: true }));
   return r.Item && r.Item.ttl > now() ? (r.Item as Opening & { ttl: number }) : undefined;
 }
+
+/** 「スマホ」の小窓のログイン。サーバーにはトークンのハッシュだけを残す。できるのは、承認待ちの振込を見ることだけ */
+export const PHONE_TTL = 2 * 3600;
+const phoneSessionKey = (token: string) => ({ pk: `PHONE#${createHash('sha256').update(token).digest('hex')}`, sk: 'META' });
+export async function createPhoneSession(userId: string): Promise<string> {
+  const token = randomBytes(32).toString('base64url');
+  await db.send(new PutCommand({ TableName: T(), Item: { ...phoneSessionKey(token), userId, ttl: now() + PHONE_TTL } }));
+  return token;
+}
+export async function phoneUser(token: string): Promise<string | undefined> {
+  const r = await db.send(new GetCommand({ TableName: T(), Key: phoneSessionKey(token), ConsistentRead: true }));
+  return r.Item && r.Item.ttl > now() ? r.Item.userId : undefined;
+}
+export async function endPhoneSession(token: string) { await db.send(new DeleteCommand({ TableName: T(), Key: phoneSessionKey(token) })); }

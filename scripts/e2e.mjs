@@ -4,12 +4,12 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DeleteCommand, DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { chromium } from '@playwright/test';
 import { passkeysOf, removeUsers } from './accounts.mjs';
 
 const out = JSON.parse(await readFile(new URL('../infra/outputs.json', import.meta.url), 'utf8')).GekkoBank;
-const { ConnectorUrl: MCP, AuthUrl: AUTH, McpDirectUrl: DIRECT, GatewayDirectUrl: GATEWAY, BankTableName: TABLE } = out;
+const { ConnectorUrl: MCP, AuthUrl: AUTH, McpDirectUrl: DIRECT, GatewayDirectUrl: GATEWAY, BankTableName: TABLE, AuthTableName: AUTH_TABLE } = out;
 const REDIRECT = 'http://127.0.0.1:8976/callback';
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }));
 const run = randomBytes(3).toString('hex');
@@ -55,12 +55,21 @@ ok('独自ドメインを通さない Gateway の呼び出しも、トークン�
 
 const callback = createServer((_q, r) => r.end('done')).listen(8976, '127.0.0.1');
 const browser = await chromium.launch();
-async function person() {
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  const cdp = await context.newCDPSession(page);
+/** 仮想のパスキーは窓ごとに要る。from があれば、その窓のパスキーを移す */
+const keys = new Map();
+async function addKeys(page, from) {
+  const cdp = await page.context().newCDPSession(page);
   await cdp.send('WebAuthn.enable');
-  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  keys.set(page, { cdp, authenticatorId });
+  if (!from) return;
+  const old = keys.get(from);
+  const { credentials } = await old.cdp.send('WebAuthn.getCredentials', { authenticatorId: old.authenticatorId });
+  for (const credential of credentials) await cdp.send('WebAuthn.addCredential', { authenticatorId, credential });
+}
+async function person() {
+  const page = await (await browser.newContext()).newPage();
+  await addKeys(page);
   return page;
 }
 /** 口座開設の 3 段階。順番を飛ばした要求が拒否されることも確かめる */
@@ -271,7 +280,65 @@ try {
   assert.equal((await fetch(url2)).status, 409);
   ok('承認せずに閉じても動かず、取り消すと承認ページも使えなくなる');
 
-  // 5. 段階 0 でパスキーだけを登録した人。この試験で作った口座の記録を消して、同じ状態を作る
+  // 5. 会話の横に置く「スマホ」の小窓
+  const nextOf = (page) => page.evaluate(async () => { const r = await fetch('/phone/next', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); return { status: r.status, ...(await r.json()) }; });
+  const prepare = async (amount) => (await call(token, 'prepare_transfer', { bank: 'ゲッコー銀行', accountNumber: numberT, amount })).structuredContent;
+  await hanako.goto(`${AUTH}/phone`);
+  const [phone] = await Promise.all([hanako.waitForEvent('popup'), hanako.click('#start')]);
+  await phone.waitForLoadState();
+  assert.equal(await phone.evaluate(() => innerWidth), 420);
+  assert.equal((await nextOf(phone)).status, 401);
+  await addKeys(phone, hanako);
+  await phone.click('#login');
+  await phone.getByRole('heading', { name: '振込の知らせを待っています' }).waitFor();
+  const cookie = (await phone.context().cookies(AUTH)).find((c) => c.name === '__Host-gekko-phone');
+  assert.deepEqual([cookie.httpOnly, cookie.secure, cookie.sameSite], [true, true, 'Strict']);
+  assert.equal(await phone.locator('#sheet').isVisible(), false);
+  ok('小窓が幅 420px で開き、パスキーでログインできる。ログイン前は何も見えない');
+  const sheet = phone.locator('#sheet.up');
+  const before5 = await balanceNow(token);
+  const p1 = await prepare(400);
+  await sheet.getByText('400').waitFor({ timeout: 10000 });
+  assert.equal((await state(p1.id)).phone, true);
+  const p2 = await prepare(700);
+  await sheet.getByText('700').waitFor({ timeout: 10000 });
+  // ログインの Cookie だけを付けて、署名なしで承認を試みる
+  const bare = await phone.evaluate(async (x) => (await fetch(`/approve/${x}/verify`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, p2.id);
+  assert.ok(bare >= 400);
+  assert.deepEqual([(await state(p2.id)).status, await balanceNow(token)], ['PENDING', before5]);
+  // 別人のログインでは、花子の振込は見えない
+  await taro.goto(`${AUTH}/phone/app`); await taro.click('#login');
+  await taro.getByRole('heading', { name: '振込の知らせを待っています' }).waitFor();
+  assert.deepEqual(await nextOf(taro), { status: 200 });
+  ok('用意すると承認画面が出て、作り直しに追いつく。署名なしでは動かず、別人の小窓には出ない');
+  await sheet.locator('#ok').click();
+  await sheet.getByRole('heading', { name: '振り込みました' }).waitFor();
+  assert.deepEqual([(await state(p2.id)).status, await balanceNow(token)], ['DONE', before5 - 700]);
+  const p3 = await prepare(900);
+  await sheet.getByText('900').waitFor({ timeout: 10000 });
+  await call(token, 'cancel_transfer', { id: p3.id });
+  await phone.getByText('会話で取り消されました。').waitFor({ timeout: 10000 });
+  assert.equal(await phone.locator('#sheet').isVisible(), false);
+  ok('小窓のパスキーで承認すると残高が動く。取り消すと承認画面が下がる', `${before5} → ${before5 - 700}`);
+  // 期限切れとログアウト。Cookie が残っていても、サーバー側で使えなくなる
+  const p4 = await prepare(50);
+  const withCookie = async (value) => (await fetch(`${AUTH}/phone/next`, { method: 'POST', headers: { 'content-type': 'application/json', cookie: `__Host-gekko-phone=${value}` }, body: '{}' })).status;
+  assert.equal(await withCookie(cookie.value), 200);
+  const taroCookie = (await taro.context().cookies(AUTH)).find((c) => c.name === '__Host-gekko-phone').value;
+  await db.send(new UpdateCommand({
+    TableName: AUTH_TABLE, Key: { pk: `PHONE#${createHash('sha256').update(taroCookie).digest('hex')}`, sk: 'META' }, ConditionExpression: 'attribute_exists(pk)',
+    UpdateExpression: 'SET #t = :p', ExpressionAttributeNames: { '#t': 'ttl' }, ExpressionAttributeValues: { ':p': 1 },
+  }));
+  assert.equal(await withCookie(taroCookie), 401);
+  await sheet.getByRole('button', { name: '承認せずに閉じる' }).click({ timeout: 10000 });
+  await phone.click('#logout');
+  await phone.locator('#login').waitFor();
+  assert.equal(await withCookie(cookie.value), 401);
+  assert.equal((await state(p4.id)).phone, false);
+  await phone.close();
+  ok('期限切れとログアウトの後は見えず、会話のカードも元の案内に戻る');
+
+  // 6. 段階 0 でパスキーだけを登録した人。この試験で作った口座の記録を消して、同じ状態を作る
   await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `USER#${sub(tokenT)}`, sk: 'ACCOUNT' } }));
   const none = await call(tokenT, 'get_balance', {});
   assert.equal(none.isError, true);

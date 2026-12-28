@@ -3,7 +3,7 @@
  * 作った振込の中身は書き換えない。直すときは作り直す。承認できるのは、その人が最後に用意した 1 件だけ
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { LedgerError, customer, nowJst } from '@gekko/core';
 import { StateChangedError, accountByNumber, accountOf, balanceOf, linesOf, post } from './bank.ts';
 import { db, env, now } from './db.ts';
@@ -102,6 +102,23 @@ export async function getTransfer(id: string): Promise<{ transfer: Transfer; sta
   const latest = await db.send(new GetCommand({ TableName: T(), Key: latestKey(transfer.userId), ConsistentRead: true }));
   const status = latest.Item?.transferId !== id ? 'SUPERSEDED' : transfer.expiresAt <= now() ? 'EXPIRED' : 'PENDING';
   return { transfer, status };
+}
+
+/** その人が最後に用意した振込 */
+export async function latestTransfer(userId: string) {
+  const r = await db.send(new GetCommand({ TableName: T(), Key: latestKey(userId), ConsistentRead: true }));
+  return r.Item ? getTransfer(r.Item.transferId) : undefined;
+}
+
+const phoneKey = (userId: string) => ({ pk: `USER#${userId}`, sk: 'PHONE' });
+/** 「スマホ」の小窓が動いていることを残す。active が false なら、閉じたことにする */
+export async function markPhone(userId: string, active: boolean): Promise<void> {
+  await db.send(new PutCommand({ TableName: T(), Item: { ...phoneKey(userId), userId, seenAt: active ? now() : 0 } }));
+}
+/** 小窓は 20 秒おきに知らせてくる。30 秒途絶えたら、閉じたか隠れたと見なす */
+export async function phoneActive(userId: string): Promise<boolean> {
+  const r = await db.send(new GetCommand({ TableName: T(), Key: phoneKey(userId), ConsistentRead: true }));
+  return (r.Item?.seenAt ?? 0) >= now() - 30;
 }
 
 /** 振込が済んだ直後の残高。済んでいなければ undefined */
