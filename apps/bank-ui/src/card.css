@@ -7,7 +7,7 @@
 *{box-sizing:border-box}[hidden]{display:none!important}
 html,body{background:transparent}
 body{margin:0;padding:1.25rem 1.5rem 1.5rem;font:var(--font-text-md-size,16px)/1.5 var(--font-sans,system-ui,sans-serif);color:var(--ink)}
-.head{display:flex;justify-content:space-between;align-items:baseline;gap:.125rem 1rem;flex-wrap:wrap}
+.head{display:flex;justify-content:space-between;align-items:center;gap:.125rem 1rem;flex-wrap:wrap}
 h1{margin:0;font-size:1rem;font-weight:600;overflow-wrap:anywhere}.soft{color:var(--soft);font-size:.875rem}
 .big{margin-top:.5rem;font-size:2.25rem;font-weight:600;line-height:1.2;letter-spacing:-.01em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.big small{margin-left:.25rem;font-size:50%;letter-spacing:0}
 dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.5rem 1rem;margin:1rem 0 0;padding-top:1rem;border-top:1px solid var(--rule)}dt{color:var(--soft)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
@@ -21,6 +21,8 @@ button.sub{border-color:var(--soft);background:transparent;color:var(--ink)}butt
 .gecko{display:block;width:44px;height:44px;color:var(--gecko)}
 .icon{flex:none;display:flex;align-items:center;justify-content:center;width:36px;height:36px;border:1px solid var(--rule);border-radius:var(--r);color:var(--accent)}
 .icon svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}.icon .gecko{width:26px;height:26px;fill:currentColor;stroke:none}
+/* 銀行の表示だと見分けるための印。銀行のページの月とヤモリと同じ色で、明暗によらず変えない。本物の証明にはならないので、そうは書かない */
+.bank{display:inline-flex;align-items:center;gap:.4rem}.mark{flex:none;width:24px;height:24px;border:2px solid #0c3b40;border-radius:50%;background:#efe6c8}.mark .gecko{width:20px;height:20px;color:#0c3b40}
 /* 1 つを選ぶ一覧。行の全体が押せる */
 .choices{list-style:none;margin:.75rem 0 0;padding:0;border-bottom:1px solid var(--rule)}.choices li{border-top:1px solid var(--rule)}
 .choices button{display:grid;grid-template-columns:36px minmax(0,1fr) auto;align-items:center;gap:0 .75rem;width:100%;min-height:56px;padding:.6rem .25rem;border:0;border-radius:0;background:transparent;color:var(--ink);font-weight:400;text-align:left}

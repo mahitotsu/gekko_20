@@ -100,12 +100,14 @@ async function inspect(p, label, target = p.frames()[1] ?? p) {
         const box = (e) => e.getBoundingClientRect(), name = (e) => e.id || e.getAttribute('class') || e.tagName;
         return things.flatMap((a, i) => things.slice(i + 1).filter((b) => !a.contains(b) && !b.contains(a) && box(a).left < box(b).right && box(b).left < box(a).right && box(a).top < box(b).bottom && box(b).top < box(a).bottom).map((b) => `${name(a)}/${name(b)}`));
       })(),
+      marks: document.querySelectorAll('.head .mark').length,
       actions: [...document.querySelectorAll('.act button')].filter(seen).length,
     };
   });
   assert.ok(r.over <= 0 && !r.outside.length, `${label}: はみ出し ${JSON.stringify(r)}`);
   assert.deepEqual(r.small, [], `${label}: 44px より低いボタン`);
   assert.deepEqual(r.touching, [], `${label}: 重なり`);
+  assert.equal(r.marks, target === p ? 0 : 1, `${label}: 銀行の印`);
   assert.ok(r.actions <= 2, `${label}: 下の操作が ${r.actions} 個`);
   if (shots) await p.screenshot({ path: `${shots}/${label}.png`, fullPage: true });
 }

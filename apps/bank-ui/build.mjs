@@ -17,7 +17,7 @@ const card = await readFile(`${src}card.css`, 'utf8');
 await Promise.all(['menu', 'balance', 'transactions', 'payees', 'transfer'].map(async (name) => {
   const js = (await bundle(`apps/bank-ui/src/${name}.ts`)).replaceAll('</script', '<\\/script');
   const html = await readFile(`${src}${name}.html`, 'utf8');
-  await writeFile(`${root}apps/bank-ui/dist/${name}.html`, html.replace('/*__CARD__*/', () => card).replace('<!--GECKO-->', () => gecko).replace('/*__SCRIPT__*/', () => js));
+  await writeFile(`${root}apps/bank-ui/dist/${name}.html`, html.replace('/*__CARD__*/', () => card).replace('<!--GECKO-->', () => gecko).replace('<!--MARK-->', () => `<i class="mark">${gecko}</i>`).replace('/*__SCRIPT__*/', () => js));
 }));
 await writeFile(`${root}apps/bank/dist/theme.css.txt`, await readFile(`${src}theme.css`));
 await writeFile(`${root}apps/bank/dist/logo.svg.txt`, logo);

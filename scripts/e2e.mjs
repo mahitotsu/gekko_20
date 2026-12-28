@@ -138,6 +138,7 @@ try {
     for (const n of ['read_transactions', 'find_payees']) assert.equal(tools[n]._meta?.ui, undefined);
     for (const n of ['get_transfer', 'cancel_transfer']) assert.deepEqual(tools[n]._meta.ui.visibility, ['app']);
     assert.equal(tools.prepare_transfer.annotations.readOnlyHint, false);
+    assert.match(tools.prepare_transfer.description, /予約や日付の指定はできない/);
     let size = 0;
     for (const [name, uri] of [['get_balance', 'ui://gekko/balance.html'], ['list_transactions', 'ui://gekko/transactions.html'], ['show_menu', 'ui://gekko/menu.html'], ['choose_payee', 'ui://gekko/payees.html'], ['prepare_transfer', 'ui://gekko/transfer.html']]) {
       assert.equal(tools[name]._meta.ui.resourceUri, uri);

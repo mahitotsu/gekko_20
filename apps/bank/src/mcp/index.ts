@@ -183,7 +183,7 @@ function build(ctx: McpRequestContext): McpServer {
 
   registerAppTool(server, 'prepare_transfer', {
     title: '振込の確認',
-    description: `振込を用意し、宛先と金額の確認画面を出す。この時点ではお金は動かない。利用者が画面から銀行のページを開き、パスキーで承認したときだけ振り込まれる。相手は、payeeId か、bank と accountNumber の組で指定する。金額や相手を推測で埋めず、分からなければ利用者に聞く。直したいと言われたら、新しい内容でもう一度呼ぶ（前の承認待ちは使えなくなる）。`,
+    description: `振込を用意し、宛先と金額の確認画面を出す。この時点ではお金は動かない。利用者が画面から銀行のページを開き、パスキーで承認したときだけ振り込まれる。相手は、payeeId か、bank と accountNumber の組で指定する。金額や相手を推測で埋めず、分からなければ利用者に聞く。振込は承認した時にすぐ実行され、予約や日付の指定はできない。利用者が明日などの日を指定したら、予約できないことを伝え、今振り込むか、その日に改めて頼むかを聞く。日の指定がなければ、すぐに用意する。直したいと言われたら、新しい内容でもう一度呼ぶ（前の承認待ちは使えなくなる）。`,
     inputSchema: {
       payeeId: z.string().max(40).optional().describe('find_payees か choose_payee が返した目印（payee- で始まる）'),
       bank: z.enum(BANKS).optional().describe('候補にない相手の銀行名'),
