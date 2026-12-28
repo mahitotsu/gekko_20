@@ -6,10 +6,10 @@ import { env, now } from '../lib/db.ts';
 import { nodeBridge, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
 import { parseDeclaration, parseTestName, readIcChip } from '../lib/opening.ts';
 import { challengeOf, executeTransfer, getTransfer, latestTransfer, markPhone, type Transfer, type TransferStatus } from '../lib/transfers.ts';
-import { approvePage, loginPage, messagePage, openPage, phoneLoginPage, phonePage, phoneStartPage } from '../pages/pages.ts';
+import { approvePage, loginPage, messagePage, openPage, phonePage, phoneRegisterPage, phoneStartPage } from '../pages/pages.ts';
 import { authenticationOptions, finishRegistration, registrationOptions, verifyPasskey } from './passkey.ts';
 import { bankResource, createProvider } from './provider.ts';
-import { PHONE_TTL, createPhoneSession, endPhoneSession, getOpening, phoneUser, putChallenge, putOpening, takeChallenge } from './store.ts';
+import { getOpening, hasPhone, phoneUser, putChallenge, putOpening, registerPhone, takeChallenge } from './store.ts';
 import logoSvg from '../../dist/logo.svg.txt';
 import webauthnJs from '../../dist/webauthn.js.txt';
 
@@ -107,43 +107,54 @@ const viewOf = (t: Transfer) => ({
   id: t.id, name: t.name, bank: t.bank, last4: t.number.slice(-4), fromLast4: t.fromLast4, amount: t.amount, minutes: Math.ceil((t.expiresAt - now()) / 60),
 });
 
-// __Host- を付けると、ほかのドメインやパスからは書き換えられない
-const PHONE_COOKIE = '__Host-gekko-phone';
-const phoneCookie = (token: string, age: number) => `${PHONE_COOKIE}=${token}; Path=/; Max-Age=${age}; Secure; HttpOnly; SameSite=Strict`;
+// __Host- を付けると、ほかのドメインやパスからは書き換えられない。
+// Lax にするのは、会話のリンクから開いても登録済みと分かるようにするため。ほかのサイトからの POST には付かない
+const PHONE_COOKIE = '__Host-gekko-device';
+// 登録に期限はないが、ブラウザが Cookie を 400 日より長く残さないので、開くたびに延ばす
+const phoneCookie = (token: string) => `${PHONE_COOKIE}=${token}; Path=/; Max-Age=${400 * 86400}; Secure; HttpOnly; SameSite=Lax`;
 
-/** 会話の横に置く「スマホ」の小窓。ログインでできるのは、自分の承認待ちの振込を見ることだけ。承認には、振込ごとの署名が要る */
+/**
+ * 会話の横に置く「スマホ」の小窓。最初の 1 回だけ、パスキー → 本人確認（模擬）の順で端末を登録する。順番はサーバーが守らせる。
+ * 登録した端末でできるのは、自分の承認待ちの振込を見ることだけ。承認には、振込ごとの署名が要る
+ */
 async function phone(host: string, path: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   const get = req.method === 'GET', post = req.method === 'POST';
   const token = req.headers.cookie?.split(/; */).find((c) => c.startsWith(`${PHONE_COOKIE}=`))?.slice(PHONE_COOKIE.length + 1);
   const user = async () => (token ? phoneUser(token) : undefined);
+  const take = async (kind: string, id: unknown) => {
+    const c = typeof id === 'string' && id.length < 200 ? await takeChallenge(`${kind}#${id}`) : undefined;
+    if (!c) throw new HttpError(400, '時間切れです。もう一度、登録をやり直してください。');
+    return c;
+  };
   if (get && path === '/phone') html(res, phoneStartPage());
-  else if (get && path === '/phone/app') html(res, (await user()) ? phonePage() : phoneLoginPage());
-  else if (post && path === '/phone/login/options') {
+  else if (get && path === '/phone/app') {
+    const known = !!(await user());
+    if (known) res.setHeader('set-cookie', phoneCookie(token!));
+    html(res, known ? phonePage() : phoneRegisterPage(!!token));
+  } else if (post && path === '/phone/register/options') {
     await readJson(req);
     const o = await authenticationOptions(host);
     await putChallenge(`phone#${o.challenge}`, { challenge: o.challenge });
     json(res, o);
-  } else if (post && path === '/phone/login/verify') {
+  } else if (post && path === '/phone/register/verify') {
     const body = await readJson(req);
-    const c = typeof body?.challenge === 'string' && body.challenge.length < 200 ? await takeChallenge(`phone#${body.challenge}`) : undefined;
-    if (!c) throw new HttpError(400, '時間切れです。もう一度お試しください。');
+    const c = await take('phone', body?.challenge);
     const userId = await verifyPasskey(host, c.challenge, body.response);
     if (!(await accountOf(userId))) throw new HttpError(403, '口座がまだありません。先に、Claude からゲッコー銀行に接続して口座を開設してください。');
-    res.setHeader('set-cookie', phoneCookie(await createPhoneSession(userId), PHONE_TTL));
+    const ticket = randomUUID();
+    await putChallenge(`phone-identify#${ticket}`, { challenge: ticket, userId });
+    json(res, { ticket, replaces: await hasPhone(userId) });
+  } else if (post && path === '/phone/register/identify') {
+    const { userId } = await take('phone-identify', (await readJson(req))?.ticket);
+    res.setHeader('set-cookie', phoneCookie(await registerPhone(userId!)));
     json(res, { ok: true });
   } else if (post && path === '/phone/next') {
     const body = await readJson(req);
     const userId = await user();
-    if (!userId) throw new HttpError(401, 'もう一度ログインしてください。');
-    if (body?.beat === true) await markPhone(userId, true);
+    if (!userId) throw new HttpError(401, 'この端末は登録されていません。');
+    if (body?.beat === true) await markPhone(userId);
     const latest = await latestTransfer(userId);
     json(res, latest ? { id: latest.transfer.id, status: latest.status, transfer: latest.status === 'PENDING' ? viewOf(latest.transfer) : undefined } : {});
-  } else if (post && path === '/phone/logout') {
-    await readJson(req);
-    const userId = await user();
-    if (userId) { await endPhoneSession(token!); await markPhone(userId, false); }
-    res.setHeader('set-cookie', phoneCookie('', 0));
-    json(res, { ok: true });
   } else return false;
   return true;
 }

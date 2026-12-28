@@ -36,7 +36,7 @@ async function removeItems(table, items) {
 /** パスキーの登録だけを消す */
 export const removePasskeys = async (userId) => removeItems(AUTH, await passkeysOf(userId));
 
-/** 指定した人の口座、名前、振込、明細、仕訳、パスキーの登録を消す。途中で止まっても、もう一度実行すれば続きを消せる */
+/** 指定した人の口座、名前、振込、明細、仕訳、パスキーと「スマホ」の登録を消す。途中で止まっても、もう一度実行すれば続きを消せる */
 export async function removeUsers(userIds) {
   // 利用者の ID を持つ項目: 口座、口座番号、試験用の名前、振込、振込先
   const owned = (await collect(paginateScan({ client }, { TableName: BANK, ConsistentRead: true, FilterExpression: 'attribute_exists(userId)' })))
@@ -52,6 +52,7 @@ export async function removeUsers(userIds) {
     }
   }
   const passkeys = (await Promise.all(userIds.map(removePasskeys))).reduce((a, b) => a + b, 0);
+  await removeItems(AUTH, userIds.map((id) => ({ pk: `USER#${id}`, sk: 'PHONE' })));
   await removeItems(BANK, journals);
   await removeItems(BANK, rows);
   await removeItems(BANK, owned);

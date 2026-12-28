@@ -4,7 +4,7 @@ type Status = 'PENDING' | 'DONE' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSE
 interface Transfer {
   id: string; name: string; bank: string; last4: string; fromLast4: string; amount: number; fee: number;
   status: Status; doneAt?: string; balanceAfter?: number; approveUrl?: string;
-  /** 「スマホ」の小窓が開いていて、知らせが届くか */
+  /** 「スマホ」の小窓が開いていて、通知が届くか */
   phone?: boolean;
 }
 const TITLE: Record<Status, string> = {
@@ -50,7 +50,7 @@ function render() {
   $('fee').textContent = money(x.fee);
   $('k3').hidden = $('v3').hidden = x.balanceAfter === undefined;
   if (x.balanceAfter !== undefined) $('v3').textContent = money(x.balanceAfter);
-  if (known) $('note').textContent = x.status === 'PENDING' && x.phone ? 'スマホに知らせました。スマホで承認すると、この画面が変わります。' : NOTE[x.status];
+  if (known) $('note').textContent = x.status === 'PENDING' && x.phone ? 'スマホに通知しました。通知を押して承認すると、この画面が変わります。' : NOTE[x.status];
   const talk = canSay(app);
   if (!known) { button('main', undefined); button('second', undefined); return; }
   if (x.status === 'PENDING') {

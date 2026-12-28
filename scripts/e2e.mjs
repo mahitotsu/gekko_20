@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DeleteCommand, DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { chromium } from '@playwright/test';
 import { passkeysOf, removeUsers } from './accounts.mjs';
 
@@ -288,55 +288,72 @@ try {
   await phone.waitForLoadState();
   assert.equal(await phone.evaluate(() => innerWidth), 420);
   assert.equal((await nextOf(phone)).status, 401);
+  const waiting = (page) => page.getByRole('heading', { name: '振込の通知を待っています' }).waitFor();
+  /** 端末を登録し、Cookie を返す。途中では、まだ登録されていないことも確かめる */
+  const register = async (page, replaces) => {
+    await page.click('#register');
+    await page.getByRole('heading', { name: '本人確認（模擬）' }).waitFor();
+    assert.equal(await page.locator('#replaces').isVisible(), replaces);
+    await page.click('#ic');
+    await page.getByText('この端末を登録しました。').waitFor();
+    return (await page.context().cookies(AUTH)).find((c) => c.name === '__Host-gekko-device');
+  };
   await addKeys(phone, hanako);
-  await phone.click('#login');
-  await phone.getByRole('heading', { name: '振込の知らせを待っています' }).waitFor();
-  const cookie = (await phone.context().cookies(AUTH)).find((c) => c.name === '__Host-gekko-phone');
-  assert.deepEqual([cookie.httpOnly, cookie.secure, cookie.sameSite], [true, true, 'Strict']);
-  assert.equal(await phone.locator('#sheet').isVisible(), false);
-  ok('小窓が幅 420px で開き、パスキーでログインできる。ログイン前は何も見えない');
-  const sheet = phone.locator('#sheet.up');
+  const skipped = await phone.evaluate(async () => Promise.all(['verify', 'identify'].map(async (s) => (await fetch(`/phone/register/${s}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ challenge: 'x', ticket: 'x' }) })).status)));
+  assert.deepEqual(skipped, [400, 400]);
+  const cookie = await register(phone, false);
+  assert.deepEqual([cookie.httpOnly, cookie.secure, cookie.sameSite], [true, true, 'Lax']);
+  assert.ok(cookie.expires > Date.now() / 1000 + 390 * 86400);
+  const { Item: device } = await db.send(new GetCommand({ TableName: AUTH_TABLE, Key: { pk: `USER#${sub(token)}`, sk: 'PHONE' } }));
+  assert.ok(device && device.ttl === undefined && !JSON.stringify(device).includes(cookie.value.split('.').at(-1)));
+  await phone.goto(`${AUTH}/phone/app`);
+  await waiting(phone);
+  ok('小窓が幅 420px で開き、パスキーと模擬の本人確認で登録できる。次からは待ち受けで開く。登録前は何も見えない');
+  const sheet = phone.locator('#sheet.up'), notice = phone.locator('#notice');
+  const press = async (amount) => { await notice.click({ timeout: 10000 }); await sheet.getByText(amount, { exact: true }).waitFor(); };
   const before5 = await balanceNow(token);
   const p1 = await prepare(400);
-  await sheet.getByText('400').waitFor({ timeout: 10000 });
+  await notice.waitFor({ timeout: 10000 });
+  await phone.waitForTimeout(3000);
+  assert.equal(await sheet.isVisible(), false);
+  assert.doesNotMatch(await phone.locator('.app').innerText(), /400/);
   assert.equal((await state(p1.id)).phone, true);
+  await press('400円');
   const p2 = await prepare(700);
-  await sheet.getByText('700').waitFor({ timeout: 10000 });
-  // ログインの Cookie だけを付けて、署名なしで承認を試みる
+  await phone.getByText('前の内容は承認できなくなりました。').waitFor({ timeout: 10000 });
+  await press('700円');
+  // 登録の Cookie だけを付けて、署名なしで承認を試みる
   const bare = await phone.evaluate(async (x) => (await fetch(`/approve/${x}/verify`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, p2.id);
   assert.ok(bare >= 400);
   assert.deepEqual([(await state(p2.id)).status, await balanceNow(token)], ['PENDING', before5]);
-  // 別人のログインでは、花子の振込は見えない
-  await taro.goto(`${AUTH}/phone/app`); await taro.click('#login');
-  await taro.getByRole('heading', { name: '振込の知らせを待っています' }).waitFor();
+  // 別人の端末では、花子の振込は見えない
+  await taro.goto(`${AUTH}/phone/app`);
+  await register(taro, false);
   assert.deepEqual(await nextOf(taro), { status: 200 });
-  ok('用意すると承認画面が出て、作り直しに追いつく。署名なしでは動かず、別人の小窓には出ない');
+  ok('用意すると用件だけの通知が出て、押すまで開かない。作り直しに追いつく。署名なしでは動かず、別人の小窓には出ない');
   await sheet.locator('#ok').click();
   await sheet.getByRole('heading', { name: '振り込みました' }).waitFor();
   assert.deepEqual([(await state(p2.id)).status, await balanceNow(token)], ['DONE', before5 - 700]);
   const p3 = await prepare(900);
-  await sheet.getByText('900').waitFor({ timeout: 10000 });
+  await press('900円');
   await call(token, 'cancel_transfer', { id: p3.id });
   await phone.getByText('会話で取り消されました。').waitFor({ timeout: 10000 });
   assert.equal(await phone.locator('#sheet').isVisible(), false);
-  ok('小窓のパスキーで承認すると残高が動く。取り消すと承認画面が下がる', `${before5} → ${before5 - 700}`);
-  // 期限切れとログアウト。Cookie が残っていても、サーバー側で使えなくなる
-  const p4 = await prepare(50);
-  const withCookie = async (value) => (await fetch(`${AUTH}/phone/next`, { method: 'POST', headers: { 'content-type': 'application/json', cookie: `__Host-gekko-phone=${value}` }, body: '{}' })).status;
+  ok('小窓のパスキーで承認すると残高が動く。取り消すと承認画面が閉じる', `${before5} → ${before5 - 700}`);
+  // 1 口座 1 台。別の端末で登録すると、前の端末は Cookie が残っていても使えなくなる
+  const withCookie = async (value) => (await fetch(`${AUTH}/phone/next`, { method: 'POST', headers: { 'content-type': 'application/json', cookie: `__Host-gekko-device=${value}` }, body: '{}' })).status;
   assert.equal(await withCookie(cookie.value), 200);
-  const taroCookie = (await taro.context().cookies(AUTH)).find((c) => c.name === '__Host-gekko-phone').value;
-  await db.send(new UpdateCommand({
-    TableName: AUTH_TABLE, Key: { pk: `PHONE#${createHash('sha256').update(taroCookie).digest('hex')}`, sk: 'META' }, ConditionExpression: 'attribute_exists(pk)',
-    UpdateExpression: 'SET #t = :p', ExpressionAttributeNames: { '#t': 'ttl' }, ExpressionAttributeValues: { ':p': 1 },
-  }));
-  assert.equal(await withCookie(taroCookie), 401);
-  await sheet.getByRole('button', { name: '承認せずに閉じる' }).click({ timeout: 10000 });
-  await phone.click('#logout');
-  await phone.locator('#login').waitFor();
-  assert.equal(await withCookie(cookie.value), 401);
-  assert.equal((await state(p4.id)).phone, false);
-  await phone.close();
-  ok('期限切れとログアウトの後は見えず、会話のカードも元の案内に戻る');
+  assert.equal(await withCookie(`${sub(token)}.x`), 401);
+  const second = await (await browser.newContext()).newPage();
+  await second.goto(`${AUTH}/phone/app`);
+  await addKeys(second, phone);
+  const cookie2 = await register(second, true);
+  await phone.getByText('この端末の登録は、使えなくなりました。').waitFor({ timeout: 10000 });
+  assert.deepEqual([await withCookie(cookie.value), await withCookie(cookie2.value)], [401, 200]);
+  await prepare(50);
+  await second.locator('#notice').waitFor({ timeout: 10000 });
+  await phone.close(); await second.close();
+  ok('別の端末で登録すると、前の端末は使えなくなり、通知は新しい端末に届く');
 
   // 6. 段階 0 でパスキーだけを登録した人。この試験で作った口座の記録を消して、同じ状態を作る
   await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `USER#${sub(tokenT)}`, sk: 'ACCOUNT' } }));

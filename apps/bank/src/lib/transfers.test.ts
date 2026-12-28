@@ -98,14 +98,12 @@ describe('振込', () => {
     await patch(four.id, 'expiresAt', 1);
     expect(await latest(a)).toEqual([four.id, 'EXPIRED']);
   });
-  it('小窓は、知らせが 30 秒途絶えるか閉じると、動いていないと見なす', async () => {
+  it('小窓は、知らせが 30 秒途絶えると、動いていないと見なす', async () => {
     const [a, b] = [await person('甲'), await person('乙')];
     expect(await phoneActive(a.userId)).toBe(false);
-    await markPhone(a.userId, true);
+    await markPhone(a.userId);
     expect([await phoneActive(a.userId), await phoneActive(b.userId)]).toEqual([true, false]);
     await db.send(new UpdateCommand({ TableName: process.env.BANK_TABLE, Key: { pk: `USER#${a.userId}`, sk: 'PHONE' }, UpdateExpression: 'SET seenAt = seenAt - :s', ExpressionAttributeValues: { ':s': 32 } }));
-    expect(await phoneActive(a.userId)).toBe(false);
-    await markPhone(a.userId, true); await markPhone(a.userId, false);
     expect(await phoneActive(a.userId)).toBe(false);
   });
   it('保存した内容が変わると、署名の対象が変わり、前の内容での実行も通らない', async () => {

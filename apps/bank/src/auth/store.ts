@@ -134,16 +134,24 @@ export async function getOpening(uid: string): Promise<Opening | undefined> {
   return r.Item && r.Item.ttl > now() ? (r.Item as Opening & { ttl: number }) : undefined;
 }
 
-/** 「スマホ」の小窓のログイン。サーバーにはトークンのハッシュだけを残す。できるのは、承認待ちの振込を見ることだけ */
-export const PHONE_TTL = 2 * 3600;
-const phoneSessionKey = (token: string) => ({ pk: `PHONE#${createHash('sha256').update(token).digest('hex')}`, sk: 'META' });
-export async function createPhoneSession(userId: string): Promise<string> {
-  const token = randomBytes(32).toString('base64url');
-  await db.send(new PutCommand({ TableName: T(), Item: { ...phoneSessionKey(token), userId, ttl: now() + PHONE_TTL } }));
+/**
+ * 承認用に登録した「スマホ」の小窓。1 口座に 1 台で、期限はない。別の端末を登録すると、記録を上書きするので前の端末は使えなくなる。
+ * サーバーには目印のハッシュだけを残す。登録した端末でできるのは、承認待ちの振込を見ることだけ
+ */
+const phoneKey = (userId: string) => ({ pk: `USER#${userId}`, sk: 'PHONE' });
+const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
+export async function hasPhone(userId: string): Promise<boolean> {
+  return !!(await db.send(new GetCommand({ TableName: T(), Key: phoneKey(userId), ConsistentRead: true }))).Item;
+}
+/** 登録し、端末に渡す目印を返す */
+export async function registerPhone(userId: string): Promise<string> {
+  const token = `${userId}.${randomBytes(32).toString('base64url')}`;
+  await db.send(new PutCommand({ TableName: T(), Item: { ...phoneKey(userId), tokenHash: tokenHash(token), registeredAt: now() } }));
   return token;
 }
 export async function phoneUser(token: string): Promise<string | undefined> {
-  const r = await db.send(new GetCommand({ TableName: T(), Key: phoneSessionKey(token), ConsistentRead: true }));
-  return r.Item && r.Item.ttl > now() ? r.Item.userId : undefined;
+  const userId = token.slice(0, Math.max(token.lastIndexOf('.'), 0));
+  if (!userId) return undefined;
+  const r = await db.send(new GetCommand({ TableName: T(), Key: phoneKey(userId), ConsistentRead: true }));
+  return r.Item?.tokenHash === tokenHash(token) ? userId : undefined;
 }
-export async function endPhoneSession(token: string) { await db.send(new DeleteCommand({ TableName: T(), Key: phoneSessionKey(token) })); }

@@ -111,9 +111,9 @@ export async function latestTransfer(userId: string) {
 }
 
 const phoneKey = (userId: string) => ({ pk: `USER#${userId}`, sk: 'PHONE' });
-/** 「スマホ」の小窓が動いていることを残す。active が false なら、閉じたことにする */
-export async function markPhone(userId: string, active: boolean): Promise<void> {
-  await db.send(new PutCommand({ TableName: T(), Item: { ...phoneKey(userId), userId, seenAt: active ? now() : 0 } }));
+/** 「スマホ」の小窓が開いていることを残す */
+export async function markPhone(userId: string): Promise<void> {
+  await db.send(new PutCommand({ TableName: T(), Item: { ...phoneKey(userId), userId, seenAt: now() } }));
 }
 /** 小窓は 20 秒おきに知らせてくる。30 秒途絶えたら、閉じたか隠れたと見なす */
 export async function phoneActive(userId: string): Promise<boolean> {

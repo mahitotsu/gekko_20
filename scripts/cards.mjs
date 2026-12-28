@@ -89,7 +89,7 @@ async function card(name, data, { width = 640, dark = false, calm = false, caps 
 async function inspect(p, label, target = p.frames()[1] ?? p) {
   await p.waitForTimeout(150);
   const r = await target.evaluate(() => {
-    // 承認画面の裏に隠れた待ち受けは、数えない
+    // 承認画面の裏に隠れた待ち受けは数えない。通知は、わざと上に重ねる
     const seen = (e) => e.getClientRects().length > 0 && !e.closest('[inert]');
     const outside = [...document.querySelectorAll('body *')].filter((e) => seen(e) && !e.closest('svg,.moon') && (e.getBoundingClientRect().right > innerWidth + 0.5 || e.getBoundingClientRect().left < -0.5));
     return {
@@ -145,7 +145,7 @@ try {
     await c.f.locator('#main').click();
     assert.deepEqual((await c.log()).opened, [pending.approveUrl]);
     now = { ...pending, phone: true };
-    await c.f.getByText('スマホに知らせました').waitFor({ timeout: 8000 });
+    await c.f.getByText('スマホに通知しました').waitFor({ timeout: 8000 });
     assert.equal(await c.f.getByRole('button', { name: '別のタブで承認する' }).getAttribute('class'), 'sub');
     await inspect(c.page, `transfer-phone-${tag(v)}`);
     now = pending;
@@ -234,7 +234,7 @@ try {
   const bundled = await build({ entryPoints: [`${root}apps/bank/src/pages/pages.ts`], bundle: true, write: false, format: 'esm', platform: 'node', loader: { '.txt': 'text' }, external: ['@aws-sdk/*'] });
   const pages = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`);
   const view = { id: 'x'.repeat(32), name: '星野 太郎', bank: 'みかづき銀行', last4: '1834', fromLast4: '4821', amount: 1000000, minutes: 5 };
-  const bank = { login: pages.loginPage('u', 'Claude'), open: pages.openPage('u', 'Claude', false), approve: pages.approvePage(view), start: pages.phoneStartPage(), signin: pages.phoneLoginPage(), message: pages.messagePage('この手続きは進められません', 'この振込は、もう済んでいます。') };
+  const bank = { login: pages.loginPage('u', 'Claude'), open: pages.openPage('u', 'Claude', false), approve: pages.approvePage(view), start: pages.phoneStartPage(), register: pages.phoneRegisterPage(false), lost: pages.phoneRegisterPage(true), message: pages.messagePage('この手続きは進められません', 'この振込は、もう済んでいます。') };
   await Promise.all([{ width: 1280 }, { width: 1280, dark: true }, { width: 320 }, { width: 320, dark: true }].map(async (v) => {
     for (const [name, html] of Object.entries(bank)) {
       const page = await browser.newPage({ viewport: { width: v.width, height: v.width === 320 ? 640 : 900 }, colorScheme: v.dark ? 'dark' : 'light', reducedMotion: 'reduce' });
@@ -269,16 +269,22 @@ try {
   }));
   ok('銀行のページは、広い画面では幅 420px のアプリの形、狭い画面では全面。承認後は同じ画面が結果に変わる');
 
-  // 「スマホ」の小窓。サーバーの答えを差し替えて、待ち受け → 知らせ → 承認 → 完了 → 作り直し → 取り消し を通す
+  // 「スマホ」の小窓。サーバーの答えを差し替えて、登録 → 待ち受け → 通知 → 承認 → 完了 → 作り直し → 取り消し → 登録の失効 を通す
   await Promise.all([{ width: 420 }, { width: 420, dark: true }, { width: 320 }, { width: 320, dark: true }, { width: 420, calm: true }, { width: 1280 }].map(async (v) => {
     const page = await browser.newPage({ viewport: { width: v.width, height: v.width === 320 ? 640 : 800 }, colorScheme: v.dark ? 'dark' : 'light', reducedMotion: v.calm ? 'reduce' : 'no-preference' });
     page.on('pageerror', (e) => problems.push(`小窓: ${e.message}`));
-    let next = {}, verified = [], fail = false;
+    let next = {}, verified = [], fail = false, late = true, registered = false, lost = false;
     await page.route(`${ORIGIN}/**`, async (r) => {
       const path = new URL(r.request().url()).pathname;
-      if (path === '/phone/app') return r.fulfill({ contentType: 'text/html; charset=utf-8', body: pages.phonePage() });
+      if (path === '/phone/app') return r.fulfill({ contentType: 'text/html; charset=utf-8', body: registered ? pages.phonePage() : pages.phoneRegisterPage(lost) });
       if (path.endsWith('webauthn.js')) return r.fulfill({ contentType: 'text/javascript', body: 'globalThis.gekko={startAuthentication:async()=>({})}' });
-      if (path === '/phone/next') return r.fulfill({ json: next });
+      if (path === '/phone/register/verify') return r.fulfill({ json: { ticket: 't', replaces: true } });
+      if (path === '/phone/register/identify') {
+        if (late) { late = false; return r.fulfill({ status: 400, json: { error: '時間切れです。' } }); }
+        registered = true;
+        return r.fulfill({ json: { ok: true } });
+      }
+      if (path === '/phone/next') return registered ? r.fulfill({ json: next }) : r.fulfill({ status: 401, json: { error: '-' } });
       if (path.endsWith('/verify')) {
         if (fail) return r.fulfill({ status: 400, json: { error: '確かめられませんでした。' } });
         verified.push(path); next = { id: next.id, status: 'DONE' };
@@ -287,21 +293,40 @@ try {
       return r.fulfill({ json: {} });
     });
     const pending = (id, over = {}) => ({ id, status: 'PENDING', transfer: { ...view, id, ...over } });
-    const shot = (name) => inspect(page, `phone-${name}-${tag(v)}${v.calm ? '-calm' : ''}`, page);
+    const name = (n) => `phone-${n}-${tag(v)}${v.calm ? '-calm' : ''}`;
+    const shot = (n) => inspect(page, name(n), page);
+    // 通知は見出しにわざと重なるので、重なりは調べず画像だけを残す
+    const photo = async (n) => { await page.waitForTimeout(400); if (shots) await page.screenshot({ path: `${shots}/${name(n)}.png` }); };
     const sheet = page.locator('#sheet'), notice = page.locator('#notice');
     await page.goto(`${ORIGIN}/phone/app`);
-    await shot('1-waiting');
+    await page.click('#register');
+    await page.getByRole('heading', { name: '本人確認（模擬）' }).waitFor();
+    await page.getByText('前の端末は使えなくなります。').last().waitFor();
+    await shot('1-identify');
+    // 時間切れなら最初に戻り、もう一度登録できる
+    await page.click('#ic');
+    await page.getByText('時間切れです。').waitFor();
+    await page.click('#register'); await page.click('#ic');
+    await page.getByText('この端末を登録しました。').waitFor();
+    await shot('2-waiting');
+    await page.reload();
+    await page.getByRole('heading', { name: '振込の通知を待っています' }).waitFor();
     next = pending('one');
     await notice.waitFor();
-    assert.match(await notice.innerText(), /星野 太郎 さんへ 1,000,000円/);
-    if (shots) await page.waitForTimeout(350).then(() => page.screenshot({ path: `${shots}/phone-2-notice-${tag(v)}${v.calm ? '-calm' : ''}.png` }));
-    await page.locator('#sheet.up').waitFor();
+    assert.equal((await notice.innerText()).replace(/\s+/g, ' '), 'ゲッコー銀行 振込の承認をお願いします');
+    // 自動では開かず、押すまで相手と金額はどこにも出ない
+    await page.waitForTimeout(3000);
+    assert.equal(await sheet.isVisible(), false);
+    assert.doesNotMatch(await page.locator('.app').innerText(), /星野|1,000,000/);
+    await photo('3-notice');
+    await notice.click();
     if (v.calm) assert.equal(await sheet.evaluate((e) => getComputedStyle(e).transitionDuration), '0s');
     await page.waitForTimeout(600);
-    await shot('3-approve');
-    assert.match(await sheet.innerText(), /1,000,000[\s\S]*星野 太郎[\s\S]*みかづき銀行 …1834[\s\S]*普通預金 …4821[\s\S]*あと約5分/);
+    await shot('4-approve');
+    assert.equal(await notice.isVisible(), false);
+    assert.match(await sheet.innerText(), /1,000,000[\s\S]*星野 太郎[\s\S]*みかづき銀行 …1834[\s\S]*普通預金 …4821[\s\S]*あと約5分[\s\S]*承認する/);
     assert.ok(await sheet.locator('#ok').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight), '承認ボタンが最初から見える');
-    // 閉じても知らせは残り、押すとすぐ出る
+    // 閉じても通知は残り、押すとまた出る
     await sheet.getByRole('button', { name: '承認せずに閉じる' }).click();
     assert.equal(await sheet.isVisible(), false);
     await notice.click();
@@ -315,20 +340,31 @@ try {
     await page.waitForTimeout(2300);
     assert.equal(await sheet.isVisible(), true);
     assert.deepEqual(verified, ['/approve/one/verify']);
-    await shot('4-done');
-    // 完了のまま次が来ると、新しい内容に入れ替わる。作り直しと取り消しにも追いつく
+    await shot('5-done');
+    // 完了のまま次が来ると、結果を残して通知を重ねる。押すと新しい内容になる
     next = pending('two', { name: '朝日 ゆう', amount: 500 });
-    await sheet.getByText('朝日 ゆう').waitFor({ timeout: 6000 });
+    await notice.waitFor({ timeout: 6000 });
+    assert.equal(await sheet.getByRole('heading', { name: '振り込みました' }).isVisible(), true);
+    await photo('6-next');
+    await notice.click();
+    await sheet.getByText('朝日 ゆう').waitFor();
+    // 見ている間に作り直されると、古い内容を閉じ、通知からやり直す
     next = pending('three', { name: '朝日 ゆう', amount: 700 });
-    await sheet.getByText('700').waitFor({ timeout: 6000 });
+    await page.getByText('前の内容は承認できなくなりました。').waitFor({ timeout: 6000 });
+    assert.equal(await sheet.isVisible(), false);
+    await photo('7-remade');
+    await notice.click();
+    await sheet.getByText('700').waitFor();
     next = { id: 'three', status: 'CANCELLED' };
     await page.getByText('会話で取り消されました。').waitFor();
     assert.equal(await sheet.isVisible(), false);
     assert.equal(await notice.isVisible(), false);
-    await shot('5-cancelled');
+    await shot('8-cancelled');
+    registered = false; lost = true;
+    await page.getByText('この端末の登録は、使えなくなりました。').waitFor({ timeout: 6000 });
     await page.close();
   }));
-  ok('小窓は、知らせに続いて承認画面が出る。閉じる、失敗、完了、作り直し、取り消しに追いつく');
+  ok('小窓は、登録すると次から待ち受けで開く。通知は用件だけで、押すと承認画面が開く。閉じる、失敗、完了、作り直し、取り消し、登録の失効に追いつく');
   assert.deepEqual(problems, []);
   console.log('すべて成功');
 } finally { await browser.close(); }
