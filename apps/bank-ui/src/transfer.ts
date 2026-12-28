@@ -50,11 +50,15 @@ function render() {
   $('fee').textContent = money(x.fee);
   $('k3').hidden = $('v3').hidden = x.balanceAfter === undefined;
   if (x.balanceAfter !== undefined) $('v3').textContent = money(x.balanceAfter);
-  if (known) $('note').textContent = x.status === 'PENDING' && x.phone ? 'スマホに通知しました。通知を押して承認すると、この画面が変わります。' : NOTE[x.status];
+  const waiting = known && x.status === 'PENDING';
+  if (known) $('note').textContent = !waiting ? NOTE[x.status] : x.phone ? 'スマホの画面に通知しました。通知を押して承認すると、この画面が変わります。'
+    : '下のボタンを押すと、承認のページが新しいタブで開きます。スマホの画面を登録して開いておくと、通知から承認できます。';
+  $('phone').hidden = !waiting || !!x.phone;
+  $('phone').onclick = () => void app.openLink({ url: new URL('/phone', x.approveUrl).href }).catch(() => {});
   const talk = canSay(app);
   if (!known) { button('main', undefined); button('second', undefined); return; }
   if (x.status === 'PENDING') {
-    button('main', x.phone ? '別のタブで承認する' : '銀行のページで承認する', () => void approve());
+    button('main', x.phone ? '通知が届かないときは、別のタブで承認する' : '銀行のページで承認する', () => void approve());
     button('second', talk ? '修正する' : '取り消す', () => void revise());
   } else {
     // 済んだ後は、主ボタンの色を使わない
@@ -62,7 +66,7 @@ function render() {
     button('second', !talk ? undefined : done ? '同じ相手にもう一度' : x.status === 'SUPERSEDED' ? undefined : 'もう一度用意する',
       () => void say(app, done ? `${who(x)}にもう一度振り込みたい` : `${who(x)}への ${money(x.amount)}の振込を、もう一度用意して`));
   }
-  $('main').className = done || x.phone ? 'sub' : '';
+  $('main').className = waiting && x.phone ? 'quiet' : done ? 'sub' : '';
 }
 
 async function call(name: 'get_transfer' | 'cancel_transfer'): Promise<boolean> {

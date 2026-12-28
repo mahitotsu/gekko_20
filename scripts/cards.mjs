@@ -143,10 +143,12 @@ try {
     await c.f.getByRole('button', { name: '銀行のページで承認する' }).waitFor();
     await inspect(c.page, `transfer-1-${tag(v)}`);
     await c.f.locator('#main').click();
-    assert.deepEqual((await c.log()).opened, [pending.approveUrl]);
+    await c.f.getByRole('button', { name: 'スマホの画面を開く' }).click();
+    assert.deepEqual((await c.log()).opened, [pending.approveUrl, `${ORIGIN}/phone`]);
     now = { ...pending, phone: true };
-    await c.f.getByText('スマホに通知しました').waitFor({ timeout: 8000 });
-    assert.equal(await c.f.getByRole('button', { name: '別のタブで承認する' }).getAttribute('class'), 'sub');
+    await c.f.getByText('スマホの画面に通知しました').waitFor({ timeout: 8000 });
+    assert.equal(await c.f.getByRole('button', { name: '別のタブで承認する' }).getAttribute('class'), 'quiet');
+    assert.equal(await c.f.locator('#phone').isVisible(), false);
     await inspect(c.page, `transfer-phone-${tag(v)}`);
     now = pending;
     await c.f.getByRole('button', { name: '銀行のページで承認する' }).waitFor({ timeout: 8000 });
@@ -273,11 +275,21 @@ try {
   await Promise.all([{ width: 420 }, { width: 420, dark: true }, { width: 320 }, { width: 320, dark: true }, { width: 420, calm: true }, { width: 1280 }].map(async (v) => {
     const page = await browser.newPage({ viewport: { width: v.width, height: v.width === 320 ? 640 : 800 }, colorScheme: v.dark ? 'dark' : 'light', reducedMotion: v.calm ? 'reduce' : 'no-preference' });
     page.on('pageerror', (e) => problems.push(`小窓: ${e.message}`));
+    // パソコンの通知を差し替え、出た通知を記録する。隠れているかと、選ばれているかも、試験から変える
+    await page.addInitScript(() => {
+      window.toasts = []; window.behind = false; window.asked = 0;
+      Object.defineProperty(document, 'hidden', { get: () => window.behind });
+      document.hasFocus = () => !window.behind;
+      window.focus = () => { window.behind = false; };
+      window.Notification = class { static get permission() { return localStorage.perm ?? 'default'; } static async requestPermission() { window.asked++; return this.permission; }
+        constructor(title, o) { this.text = `${title} ${o.body}`; window.toasts.push(this); } close() { this.closed = true; } };
+    });
     let next = {}, verified = [], fail = false, late = true, registered = false, lost = false;
     await page.route(`${ORIGIN}/**`, async (r) => {
       const path = new URL(r.request().url()).pathname;
       if (path === '/phone/app') return r.fulfill({ contentType: 'text/html; charset=utf-8', body: registered ? pages.phonePage() : pages.phoneRegisterPage(lost) });
       if (path.endsWith('webauthn.js')) return r.fulfill({ contentType: 'text/javascript', body: 'globalThis.gekko={startAuthentication:async()=>({})}' });
+      if (path === '/assets/tick.js') return r.fulfill({ contentType: 'text/javascript', body: pages.TICK_JS });
       if (path === '/phone/register/verify') return r.fulfill({ json: { ticket: 't', replaces: true } });
       if (path === '/phone/register/identify') {
         if (late) { late = false; return r.fulfill({ status: 400, json: { error: '時間切れです。' } }); }
@@ -302,13 +314,25 @@ try {
     await page.click('#register');
     await page.getByRole('heading', { name: '本人確認（模擬）' }).waitFor();
     await page.getByText('前の端末は使えなくなります。').last().waitFor();
+    await page.getByText('まだ登録は終わっていません。').waitFor();
+    await page.getByText('端末の登録 2 / 2').waitFor();
     await shot('1-identify');
     // 時間切れなら最初に戻り、もう一度登録できる
     await page.click('#ic');
     await page.getByText('時間切れです。').waitFor();
     await page.click('#register'); await page.click('#ic');
     await page.getByText('この端末を登録しました。').waitFor();
+    // 登録の直後に許可を求め、見送っても、ボタンでもう一度求められる
+    assert.equal(await page.evaluate(() => window.asked), 1);
     await shot('2-waiting');
+    await page.evaluate(() => { localStorage.perm = 'denied'; });
+    await page.getByText('パソコンの通知が止められている').waitFor();
+    await page.evaluate(() => { localStorage.perm = 'default'; });
+    await page.locator('#allow').waitFor();
+    await page.evaluate(() => { localStorage.perm = 'granted'; });
+    await page.click('#allow');
+    await page.getByText('パソコンの通知でお知らせします。').waitFor();
+    assert.equal(await page.locator('#allow').isVisible(), false);
     await page.reload();
     await page.getByRole('heading', { name: '振込の通知を待っています' }).waitFor();
     next = pending('one');
@@ -360,10 +384,29 @@ try {
     assert.equal(await sheet.isVisible(), false);
     assert.equal(await notice.isVisible(), false);
     await shot('8-cancelled');
+    // 裏に隠れていても、パソコンの通知が出る。押すと前に出て、承認画面が開く
+    const toasts = () => page.evaluate(() => window.toasts.map((t) => [t.text, !!t.closed]));
+    assert.deepEqual(await toasts(), []);
+    const hide = () => page.evaluate(() => { window.behind = true; document.dispatchEvent(new Event('visibilitychange')); });
+    await hide();
+    next = pending('four', { name: '朝日 ゆう', amount: 900 });
+    await page.waitForFunction(() => window.toasts.length === 1, undefined, { timeout: 12000 });
+    assert.deepEqual(await toasts(), [['ゲッコー銀行（ダミー） 振込の承認をお願いします', false]]);
+    await page.evaluate(() => window.toasts[0].onclick());
+    await sheet.getByText('900').waitFor();
+    assert.deepEqual([await page.evaluate(() => window.behind), (await toasts())[0][1]], [false, true]);
+    // 取り消されると、出したままの通知も消える
+    await hide();
+    next = pending('five');
+    await page.waitForFunction(() => window.toasts.length === 2, undefined, { timeout: 12000 });
+    next = { id: 'five', status: 'CANCELLED' };
+    await page.waitForFunction(() => window.toasts[1].closed, undefined, { timeout: 12000 });
+    await page.evaluate(() => { window.behind = false; document.dispatchEvent(new Event('visibilitychange')); });
     registered = false; lost = true;
     await page.getByText('この端末の登録は、使えなくなりました。').waitFor({ timeout: 6000 });
     await page.close();
   }));
+  ok('小窓が裏に隠れていても、パソコンの通知が出る。押すと承認画面が開き、取り消されると消える');
   ok('小窓は、登録すると次から待ち受けで開く。通知は用件だけで、押すと承認画面が開く。閉じる、失敗、完了、作り直し、取り消し、登録の失効に追いつく');
   assert.deepEqual(problems, []);
   console.log('すべて成功');

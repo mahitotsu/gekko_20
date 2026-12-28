@@ -7,7 +7,7 @@
 .way span{position:absolute;bottom:0;max-width:48%;font-size:.875rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.way .me{left:0;color:var(--soft)}.way .you{right:0;font-weight:600}
 .done .rail{border-top-style:solid}.done .end.to{background:var(--accent)}.done .walker{left:calc(100% - 62px)}
 .stopped .walker{opacity:.45}.stopped .rail,.stopped .end{border-color:var(--soft)}.stopped .end.from{background:var(--soft)}
-#note{margin:1rem 0 0}#note:empty{display:none}
+.act .quiet{order:1;flex-basis:100%}#note{margin:1rem 0 0}#note:empty{display:none}
 @media (prefers-reduced-motion:reduce){.walker{transition:none}}
 </style></head><body>
 <div class="head"><h1 id="title">この内容で振り込みますか</h1><span class="soft bank"><!--MARK-->ゲッコー銀行（ダミー）</span></div>
@@ -15,5 +15,5 @@
 <div id="body" hidden><div class="big" id="amount"></div>
 <div class="way" id="way" role="img"><div class="rail"></div><i class="end from"></i><i class="end to"></i><div class="walker"><!--GECKO--></div><span class="me" id="me"></span><span class="you" id="you"></span></div>
 <dl><dt id="k1"></dt><dd id="v1"></dd><dt>手数料</dt><dd id="fee"></dd><dt id="k3">振込後の残高</dt><dd id="v3"></dd></dl>
-<p id="note" class="soft" role="status"></p><div class="act" id="act"><button id="main" hidden></button><button id="second" class="sub" hidden></button></div></div><p id="error" role="alert"></p>
+<p id="note" class="soft" role="status"></p><button id="phone" class="quiet" hidden>スマホの画面を開く</button><div class="act" id="act"><button id="main" hidden></button><button id="second" class="sub" hidden></button></div></div><p id="error" role="alert"></p>
 <script>/*__SCRIPT__*/</script></body></html>

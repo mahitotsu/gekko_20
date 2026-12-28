@@ -6,7 +6,7 @@ import { env, now } from '../lib/db.ts';
 import { nodeBridge, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
 import { parseDeclaration, parseTestName, readIcChip } from '../lib/opening.ts';
 import { challengeOf, executeTransfer, getTransfer, latestTransfer, markPhone, type Transfer, type TransferStatus } from '../lib/transfers.ts';
-import { approvePage, loginPage, messagePage, openPage, phonePage, phoneRegisterPage, phoneStartPage } from '../pages/pages.ts';
+import { TICK_JS, approvePage, loginPage, messagePage, openPage, phonePage, phoneRegisterPage, phoneStartPage } from '../pages/pages.ts';
 import { authenticationOptions, finishRegistration, registrationOptions, verifyPasskey } from './passkey.ts';
 import { bankResource, createProvider } from './provider.ts';
 import { getOpening, hasPhone, phoneUser, putChallenge, putOpening, registerPhone, takeChallenge } from './store.ts';
@@ -172,6 +172,10 @@ async function route(provider: Provider, host: string, req: IncomingMessage, res
 
   if (get && path === '/assets/webauthn.js') {
     return void res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=3600' }).end(webauthnJs);
+  }
+
+  if (get && path === '/assets/tick.js') {
+    return void res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=3600' }).end(TICK_JS);
   }
 
   if (get && path === '/assets/logo.svg') {

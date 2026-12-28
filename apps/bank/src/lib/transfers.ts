@@ -111,11 +111,11 @@ export async function latestTransfer(userId: string) {
 }
 
 const phoneKey = (userId: string) => ({ pk: `USER#${userId}`, sk: 'PHONE' });
-/** 「スマホ」の小窓が開いていることを残す */
+/** 「スマホ」の小窓に通知が届くことを残す */
 export async function markPhone(userId: string): Promise<void> {
   await db.send(new PutCommand({ TableName: T(), Item: { ...phoneKey(userId), userId, seenAt: now() } }));
 }
-/** 小窓は 20 秒おきに知らせてくる。30 秒途絶えたら、閉じたか隠れたと見なす */
+/** 小窓は 15〜20 秒おきに合図を送ってくる。30 秒途絶えたら、閉じたか、通知を出せないと見なす */
 export async function phoneActive(userId: string): Promise<boolean> {
   const r = await db.send(new GetCommand({ TableName: T(), Key: phoneKey(userId), ConsistentRead: true }));
   return (r.Item?.seenAt ?? 0) >= now() - 30;

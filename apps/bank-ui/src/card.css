@@ -13,6 +13,7 @@ h1{margin:0;font-size:1rem;font-weight:600;overflow-wrap:anywhere}.soft{color:va
 dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.5rem 1rem;margin:1rem 0 0;padding-top:1rem;border-top:1px solid var(--rule)}dt{color:var(--soft)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .num{font-variant-numeric:tabular-nums;white-space:nowrap}
 button{min-height:44px;padding:.5rem 1rem;border:1px solid var(--accent);border-radius:var(--r);background:var(--accent);color:var(--on);font:inherit;font-weight:600;cursor:pointer}
+button.quiet{padding:.5rem 0;border-color:transparent;background:transparent;color:var(--soft);font-size:.875rem;font-weight:400;text-align:left;text-decoration:underline}
 button.sub{border-color:var(--soft);background:transparent;color:var(--ink)}button:disabled{opacity:.5;cursor:default}
 :focus-visible{outline:3px solid var(--ink);outline-offset:2px}
 .act{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1.25rem}.act button{flex:1 1 12rem}
