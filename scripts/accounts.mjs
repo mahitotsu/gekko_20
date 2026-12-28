@@ -36,12 +36,12 @@ async function removeItems(table, items) {
 /** パスキーの登録だけを消す */
 export const removePasskeys = async (userId) => removeItems(AUTH, await passkeysOf(userId));
 
-/** 指定した人の口座、名前、振込、明細、仕訳、パスキーと「スマホ」の登録を消す。途中で止まっても、もう一度実行すれば続きを消せる */
+/** 指定した人の口座、名前、振込、AI 用カードと取り分けたお金、明細、仕訳、パスキーと「スマホ」の登録を消す。途中で止まっても、もう一度実行すれば続きを消せる */
 export async function removeUsers(userIds) {
-  // 利用者の ID を持つ項目: 口座、口座番号、試験用の名前、振込、振込先
+  // 利用者の ID を持つ項目: 口座、口座番号、試験用の名前、振込、振込先、AI 用カード、支払いと返金の記録
   const owned = (await collect(paginateScan({ client }, { TableName: BANK, ConsistentRead: true, FilterExpression: 'attribute_exists(userId)' })))
     .filter((i) => userIds.includes(i.userId));
-  const ids = [...new Set(owned.map((i) => i.accountId).filter(Boolean))];
+  const ids = [...new Set(owned.flatMap((i) => [i.accountId, i.pocketId]).filter(Boolean))];
   const rows = (await Promise.all(ids.map((id) => query(BANK, `ACCT#${id}`)))).flat();
   const journals = [...new Set(rows.map((r) => r.journalId).filter(Boolean))].map((id) => ({ pk: `JOURNAL#${id}`, sk: 'META' }));
   // 他人の口座との取引を消すと、相手の残高と合わなくなる
@@ -56,7 +56,7 @@ export async function removeUsers(userIds) {
   await removeItems(BANK, journals);
   await removeItems(BANK, rows);
   await removeItems(BANK, owned);
-  return { accounts: ids.length, lines: journals.length, passkeys };
+  return { accounts: userIds.length, lines: journals.length, passkeys };
 }
 
 export async function listAccounts() {

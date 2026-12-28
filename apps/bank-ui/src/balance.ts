@@ -3,6 +3,8 @@ import { canGrow, grow, isFull, linesView } from './lines.ts';
 
 interface Balance {
   last4: string; balance: number; asOf: string; in: number; out: number;
+  /** AI 用カードに取り分けてある額。カードがなければ届かない */
+  aiCard?: number;
   days: { day: string; balance: number }[]; topDeposit?: { day: string; category: string };
 }
 const TOP = 8, BOTTOM = 92;
@@ -13,6 +15,8 @@ const app = start<Balance>('gekko-balance', (b) => {
   void account.load();
   bigMoney($('balance'), b.balance);
   $('asof').textContent = `${dayLabel(b.asOf)} ${b.asOf.slice(11, 16)} 時点`;
+  $('aicard').hidden = b.aiCard === undefined;
+  if (b.aiCard !== undefined) $('aicard').textContent = `ほかに AI 用カードに ${money(b.aiCard)}`;
   $('in').textContent = signed(b.in);
   $('out').textContent = signed(-b.out);
 

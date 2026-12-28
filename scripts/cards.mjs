@@ -1,7 +1,8 @@
 /**
  * 会話内のカードと銀行のページを、手元のブラウザで操作して確かめる。AWS にはつながない。
  * claude.ai の代わりに、公式の AppBridge で作った簡単なホストに載せる。
- *   node scripts/cards.mjs [画像を置くフォルダー]
+ *   node scripts/cards.mjs [画像を置くフォルダー] [--part=cards か --part=pages]
+ * part は、会話のカード（cards）と銀行のページ（pages）を、別々に並べて動かすときに使う。なければ両方を動かす
  */
 import assert from 'node:assert/strict';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -10,7 +11,9 @@ import { build } from 'esbuild';
 import { applyTo, sampleJournals } from '@gekko/core';
 
 const root = new URL('../', import.meta.url).pathname;
-const shots = process.argv[2];
+const shots = process.argv.slice(2).find((a) => !a.startsWith('--'));
+const part = process.argv.find((a) => a.startsWith('--part='))?.slice(7);
+assert.ok([undefined, 'cards', 'pages'].includes(part), `知らない part: ${part}`);
 if (shots) await mkdir(shots, { recursive: true });
 const ok = (name) => console.log(`OK  ${name}`);
 const ORIGIN = 'https://bank.test';
@@ -35,11 +38,14 @@ for (let t = Date.UTC(2026, 10, 28); t <= Date.UTC(2026, 11, 28); t += 86400e3) 
   days.push({ day, balance: all.find((l) => l.at.slice(0, 10) <= day).balance });
 }
 const month = all.filter((l) => l.at >= '2026-11-28');
-const balance = { last4: '4821', balance: all[0].balance, asOf: '2026-12-28T10:24:00', from: '2026-11-28', days, topDeposit: { day: '2026-12-25', category: '給与' }, in: sum(month, 1), out: sum(month, -1) };
+const balance = { aiCard: 3724, last4: '4821', balance: all[0].balance, asOf: '2026-12-28T10:24:00', from: '2026-11-28', days, topDeposit: { day: '2026-12-25', category: '給与' }, in: sum(month, 1), out: sum(month, -1) };
 const transfer = { id: 'x'.repeat(32), name: '星野 太郎', bank: 'みかづき銀行', last4: '1834', fromLast4: '4821', amount: 3000, fee: 0, status: 'PENDING', balanceAfter: all[0].balance - 3000 };
 /** 画面だけが読む全桁 */
 const numbers = { number: '2051834', fromNumber: '3104821' };
 
+const SHOPS = ['ひだまり日用品店', 'あさつゆ食品', 'つきあかり電器'];
+const aiCard = { id: 'c'.repeat(32), status: 'PENDING', total: 5000, perPayment: 2000, shops: SHOPS.slice(0, 1), lastDay: '2027-01-05', fromLast4: '4821', uses: [] };
+const used = { status: 'ACTIVE', remaining: 3724, uses: [{ at: '2026-12-29T10:24:00', description: 'ひだまり日用品店', amount: -1276 }, { at: '2026-12-29T09:10:00', description: '返金 ひだまり日用品店', amount: 780 }, { at: '2026-12-29T09:00:00', description: 'ひだまり日用品店', amount: -780 }] };
 const readLines = ({ name, arguments: a }) => ({ content: [], structuredContent: name === 'get_account_number' ? { number: numbers.fromNumber } : linesOf(a.month ?? '2026-12', a.direction) });
 
 const hostJs = (await build({
@@ -122,6 +128,7 @@ const VIEWS = [{ width: 640 }, { width: 640, dark: true }, { width: 320 }, { wid
 const tag = (v) => `${v.width}${v.dark ? '-dark' : ''}`;
 
 try {
+  if (part !== 'pages') {
   await Promise.all(VIEWS.map(async (v) => {
     const lines = readLines;
     for (const [name, data, tool] of [['balance', balance, lines], ['transactions', linesOf('2026-12', 'all'), lines]]) {
@@ -187,6 +194,91 @@ try {
   ok('3 種類のカードが、明暗と幅 320 / 640px ではみ出さず、操作は下に 2 つまで');
   ok('明細は 5 件だけを会話に出し、大きな画面で全件、月、入出金を切り替えられる');
   ok('承認されると、カードが自分で「振り込みました」に変わり、ヤモリが相手に届く');
+
+  await Promise.all(VIEWS.map(async (v) => {
+    const approveUrl = `${ORIGIN}/approve/x`, full = { ...aiCard, fromNumber: numbers.fromNumber };
+    let now = { ...full, waiting: 'card', approveUrl }; const calls = [];
+    const tool = ({ name }) => {
+      calls.push(name);
+      if (name === 'stop_ai_card') now = { ...now, status: 'STOPPED' };
+      if (name === 'close_ai_card') now = { ...now, status: 'CLOSED', remaining: 0, waiting: undefined, approveUrl: undefined };
+      if (name === 'prepare_card_resume') now = { ...now, waiting: 'resume', approveUrl };
+      return { content: [], structuredContent: name.startsWith('get') || name.startsWith('prepare') ? now : undefined };
+    };
+    const c = await card('ai-card', aiCard, { ...v, tool });
+    const see = (label) => inspect(c.page, `ai-card-${label}-${tag(v)}`), press = (name) => c.f.getByRole('button', { name }).click();
+    await c.f.getByRole('button', { name: '銀行のページで承認する' }).waitFor();
+    assert.match(await c.f.locator('body').innerText(), /準備ができました[\s\S]*まだお金は動いていません[\s\S]*合計の上限[\s\S]*5,000円[\s\S]*ひだまり日用品店[\s\S]*2,000円[\s\S]*1月5日まで[\s\S]*普通預金 3104821[\s\S]*何を買うかは、銀行では確かめません/);
+    await see('1-pending');
+    await press('銀行のページで承認する');
+    assert.deepEqual((await c.log()).opened, [approveUrl]);
+    now = { ...now, phone: true };
+    await c.f.getByText('スマホの画面に通知しました').waitFor({ timeout: 8000 });
+    await see('2-phone');
+    now = { ...full, ...used, shops: SHOPS };
+    await c.f.getByText('残り（合計 5,000円のうち）').waitFor({ timeout: 8000 });
+    assert.match((await c.log()).context.at(-1), /使える。残り 3,724円/);
+    await see('3-active');
+    await press('停止する');
+    await c.f.getByText('AI 用カード（停止中）').waitFor();
+    await see('4-stopped');
+    await press('停止を解除する');
+    await c.f.getByText('銀行のページで承認すると、この画面が変わります。').waitFor();
+    assert.equal((await c.log()).opened.length, 2);
+    await see('5-resume');
+    now = { ...full, ...used, shops: SHOPS };
+    await c.f.getByRole('button', { name: '停止する' }).waitFor({ timeout: 8000 });
+    // 解約は元に戻せないので、もう一度押して確かめる
+    await press('解約して残額を戻す');
+    assert.ok(!calls.includes('close_ai_card'));
+    await see('6-closing');
+    await press('解約を確定する');
+    await c.f.getByText('AI 用カード（解約済み）').waitFor();
+    assert.equal(await c.f.locator('#act button:visible').count(), 0);
+    await see('7-closed');
+    assert.ok(!JSON.stringify(await c.log()).includes(numbers.fromNumber), '会話には全桁を送らない');
+    await c.page.close();
+    const at = '2026-12-29T10:24:00', shop = SHOPS[0], ids = { number: '7KQ2-M4XR-9TBC', orderId: 'order-Zk3vQ9pLx2TnB7yRw5HcMa1D' };
+    for (const [label, data, want] of [
+      ['paid', { result: 'PAID', shop, amount: 1276, at, remaining: 3724, already: false, ...ids }, /支払いました[\s\S]*ひだまり日用品店[\s\S]*1,276円[\s\S]*3,724円[\s\S]*7KQ2-M4XR-9TBC[\s\S]*order-/],
+      ['again', { result: 'PAID', shop, amount: 1276, at, remaining: 3724, already: true }, /支払い済みです[\s\S]*2 重には引き落としていません/],
+      ['declined', { result: 'DECLINED', shop, amount: 4800, remaining: 3724, orderId: ids.orderId, reason: '1 回の上限 2,000円を超えています。' }, /断りました[\s\S]*4,800円[\s\S]*お金は動いていません[\s\S]*1 回の上限 2,000円[\s\S]*3,724円/],
+      ['unconfirmed', { result: 'UNCONFIRMED', shop, amount: 1276, at, remaining: 3724, ...ids }, /確認を待っています[\s\S]*2 重に払わずに/],
+    ]) {
+      const p = await card('payment', data, v);
+      assert.match(await p.f.locator('body').innerText(), want);
+      assert.equal(await p.f.locator('button').count(), 0);
+      await inspect(p.page, `payment-${label}-${tag(v)}`);
+      await p.page.close();
+    }
+  }));
+  ok('AI 用カードは、承認、停止、解除、解約に合わせて画面が変わり、解約は 2 回押して確かめる。利用のお知らせは、断った理由も出す');
+  {
+    // 古い会話に残った画面。解約済みのカードから、作り直した別のカードを止めたり解約したりできない
+    const calls = [];
+    let now = { ...aiCard, ...used };
+    const c = await card('ai-card', { ...aiCard, ...used }, { tool: ({ name }) => { calls.push(name); return { content: [], structuredContent: now }; } });
+    await c.f.getByRole('button', { name: '停止する' }).waitFor();
+    now = { ...now, status: 'CLOSED', remaining: 0 };
+    await c.f.getByRole('button', { name: '停止する' }).click();
+    await c.f.getByText('AI 用カード（解約済み）').waitFor();
+    assert.ok(!calls.includes('stop_ai_card'));
+    await c.page.close();
+    for (const status of ['CANCELLED', 'FAILED', 'EXPIRED', 'SUPERSEDED', 'ENDED']) {
+      const e = await card('ai-card', aiCard, { calm: true, tool: () => ({ content: [], structuredContent: { ...aiCard, ...(status === 'ENDED' ? used : {}), fromNumber: numbers.fromNumber, status } }) });
+      await e.f.locator('#note', { hasText: 'お金は動いていません' }).or(e.f.locator('#note', { hasText: '残額が普通預金に戻ります' })).waitFor();
+      assert.equal(await e.f.getByRole('button', { name: '承認する' }).count(), 0);
+      assert.equal(await e.f.locator('#still').isVisible(), false);
+      await inspect(e.page, `ai-card-${status}`);
+      await e.page.close();
+    }
+    const failing = await card('ai-card', { ...aiCard, ...used }, { tool: ({ name }) => (name === 'stop_ai_card' ? { isError: true, content: [{ type: 'text', text: '混み合っています。' }] } : { content: [], structuredContent: { ...aiCard, ...used } }) });
+    await failing.f.getByRole('button', { name: '停止する' }).click();
+    await failing.f.getByText('混み合っています。').waitFor();
+    assert.equal(await failing.f.getByRole('button', { name: '停止する' }).isEnabled(), true);
+    await failing.page.close();
+  }
+  ok('終わった発行と期限切れに、承認ボタンは出ない。古い画面から別のカードを操作せず、失敗すると理由が出る');
 
   // 残高の「明細を見る」。会話には何も送らず、同じカードを大きくして見せる
   {
@@ -292,11 +384,18 @@ try {
     await c.page.close();
   }
 
+  }
+
+  if (part !== 'cards') {
   // 銀行のページ
-  const bundled = await build({ entryPoints: [`${root}apps/bank/src/pages/pages.ts`], bundle: true, write: false, format: 'esm', platform: 'node', loader: { '.txt': 'text' }, external: ['@aws-sdk/*'] });
+  const bundled = await build({ stdin: { resolveDir: `${root}apps/bank/src/pages`, loader: 'ts', contents: "export * from './pages.ts'; export * from './views.ts';" }, bundle: true, write: false, format: 'esm', platform: 'node', loader: { '.txt': 'text' }, external: ['@aws-sdk/*'] });
   const pages = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`);
-  const view = { id: 'x'.repeat(32), name: '星野 太郎', bank: 'みかづき銀行', ...numbers, amount: 1000000, minutes: 5 };
-  const bank = { login: pages.loginPage('u', 'Claude'), open: pages.openPage('u', 'Claude', false), approve: pages.approvePage(view), start: pages.phoneStartPage(), register: pages.phoneRegisterPage(false), lost: pages.phoneRegisterPage(true), message: pages.messagePage('この手続きは進められません', 'この振込は、もう済んでいます。') };
+  const now = 1_798_000_000, expiresAt = now + 300, id32 = 'x'.repeat(32);
+  const transferOf = (over = {}) => pages.transferView({ id: id32, name: '星野 太郎', bank: 'みかづき銀行', ...numbers, amount: 1000000, expiresAt, ...over }, now);
+  const view = transferOf();
+  const terms = { id: id32, total: 100000, perPayment: 20000, lastDay: '2027-01-05', fromNumber: numbers.fromNumber, expiresAt };
+  const issue = pages.issueView(terms, SHOPS, now), lift = pages.resumeView(terms, SHOPS, 98400, now);
+  const bank = { login: pages.loginPage('u', 'Claude'), open: pages.openPage('u', 'Claude', false), approve: pages.approvePage(view), issue: pages.approvePage(issue), lift: pages.approvePage(lift), start: pages.phoneStartPage(), register: pages.phoneRegisterPage(false), lost: pages.phoneRegisterPage(true), message: pages.messagePage('この手続きは進められません', pages.closedText('transfer', 'DONE')) };
   const bankPages = Promise.all([{ width: 1280 }, { width: 1280, dark: true }, { width: 320 }, { width: 320, dark: true }].map(async (v) => {
     for (const [name, html] of Object.entries(bank)) {
       const page = await browser.newPage({ viewport: { width: v.width, height: v.width === 320 ? 640 : 900 }, colorScheme: v.dark ? 'dark' : 'light', reducedMotion: 'reduce' });
@@ -319,13 +418,15 @@ try {
         assert.ok(gap >= 8 && gap <= 20, `知らせとボタンの間 ${gap}px`);
         await inspect(page, `bank-open-msg-${tag(v)}`, page);
       }
-      if (name === 'approve') {
-        assert.ok(await page.locator('#ok').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight), '承認ボタンが最初から見える');
-        assert.ok(await page.evaluate(() => document.querySelector('#v').getBoundingClientRect().bottom <= document.querySelector('.dock').getBoundingClientRect().top), '承認に要る情報が、動かさなくてもすべて見える');
+      if (['approve', 'issue', 'lift'].includes(name)) {
+        // 条件の多いカードを縦の短い画面で開いたときは、条件を読み終えた先にボタンが来る
+        if (name === 'approve' || v.width !== 320) assert.ok(await page.locator('#ok').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight), '承認ボタンが最初から見える');
+        if (name !== 'approve') assert.match(await page.locator('.app').innerText(), name === 'issue' ? /合計\s*100,000[\s\S]*ひだまり日用品店、あさつゆ食品、つきあかり電器[\s\S]*20,000円[\s\S]*銀行はあなたに承認を求めません[\s\S]*1月5日まで[\s\S]*普通預金 3104821/ : /残り\s*98,400[\s\S]*20,000円[\s\S]*1月5日まで/);
+        assert.ok(await page.evaluate(() => document.querySelector('#v').getBoundingClientRect().bottom <= document.querySelector('.dock').getBoundingClientRect().top), '承認に要る情報が、ボタンに隠れない');
         await page.click('#ok');
-        await page.getByRole('heading', { name: '振り込みました' }).waitFor();
+        await page.getByRole('heading', { name: { approve: '振り込みました', issue: 'AI 用カードを発行しました', lift: '停止を解除しました' }[name] }).waitFor();
         assert.equal(await page.locator('.dock button').count(), 1);
-        await inspect(page, `bank-done-${tag(v)}`, page);
+        await inspect(page, `bank-${name}-done-${tag(v)}`, page);
       }
       await page.close();
     }
@@ -365,7 +466,7 @@ try {
       }
       return r.fulfill({ json: {} });
     });
-    const pending = (id, over = {}) => ({ id, status: 'PENDING', transfer: { ...view, id, ...over } });
+    const pending = (id, over = {}) => ({ id, status: 'PENDING', view: transferOf({ id, ...over }) });
     const name = (n) => `phone-${n}-${tag(v)}${v.calm ? '-calm' : ''}`;
     const shot = (n) => inspect(page, name(n), page);
     // 通知は見出しにわざと重なるので、重なりは調べず画像だけを残す
@@ -395,10 +496,10 @@ try {
     await page.getByText('パソコンの通知でお知らせします。').waitFor();
     assert.equal(await page.locator('#allow').isVisible(), false);
     await page.reload();
-    await page.getByRole('heading', { name: '振込の通知を待っています' }).waitFor();
+    await page.getByRole('heading', { name: '承認の通知を待っています' }).waitFor();
     next = pending('one');
     await notice.waitFor();
-    assert.equal((await notice.innerText()).replace(/\s+/g, ' '), 'ゲッコー銀行 振込の承認をお願いします');
+    assert.equal((await notice.innerText()).replace(/\s+/g, ' '), 'ゲッコー銀行 承認をお願いします');
     // 自動では開かず、押すまで相手と金額はどこにも出ない
     await page.waitForTimeout(3000);
     assert.equal(await sheet.isVisible(), false);
@@ -445,6 +546,21 @@ try {
     assert.equal(await sheet.isVisible(), false);
     assert.equal(await notice.isVisible(), false);
     await shot('8-cancelled');
+    // カードの発行も、同じ通知から承認できる。前の振込の内容は残らない
+    next = { id: 'card', status: 'PENDING', view: { ...issue, id: 'card' } };
+    await notice.click({ timeout: 6000 });
+    await sheet.getByRole('heading', { name: 'AI 用カードを発行しますか' }).waitFor();
+    await page.waitForTimeout(600);
+    await shot('9-card');
+    const fits = await sheet.locator('#ok').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight);
+    if (v.width !== 320) assert.ok(fits, '小窓の大きさでは、条件とボタンが最初からすべて見える');
+    assert.ok(await sheet.evaluate((e) => e.querySelector('#v').getBoundingClientRect().bottom <= e.querySelector('.dock').getBoundingClientRect().top), '条件がボタンに隠れない');
+    assert.match(await sheet.innerText(), /合計\s*100,000[\s\S]*ひだまり日用品店、あさつゆ食品、つきあかり電器[\s\S]*20,000円[\s\S]*銀行はあなたに承認を求めません[\s\S]*1月5日まで[\s\S]*普通預金 3104821/);
+    assert.doesNotMatch(await sheet.innerText(), /朝日|振込/);
+    await sheet.locator('#ok').click();
+    await sheet.getByRole('heading', { name: 'AI 用カードを発行しました' }).waitFor();
+    await shot('10-card-done');
+    await sheet.getByRole('button', { name: '閉じる' }).click();
     // 裏に隠れていても、パソコンの通知が出る。押すと前に出て、承認画面が開く
     const toasts = () => page.evaluate(() => window.toasts.map((t) => [t.text, !!t.closed]));
     assert.deepEqual(await toasts(), []);
@@ -452,7 +568,7 @@ try {
     await hide();
     next = pending('four', { name: '朝日 ゆう', amount: 900 });
     await page.waitForFunction(() => window.toasts.length === 1, undefined, { timeout: 12000 });
-    assert.deepEqual(await toasts(), [['ゲッコー銀行（ダミー） 振込の承認をお願いします', false]]);
+    assert.deepEqual(await toasts(), [['ゲッコー銀行（ダミー） 承認をお願いします', false]]);
     await page.evaluate(() => window.toasts[0].onclick());
     await sheet.getByText('900').waitFor();
     assert.deepEqual([await page.evaluate(() => window.behind), (await toasts())[0][1]], [false, true]);
@@ -469,6 +585,7 @@ try {
   })]);
   ok('小窓が裏に隠れていても、パソコンの通知が出る。押すと承認画面が開き、取り消されると消える');
   ok('小窓は、登録すると次から待ち受けで開く。通知は用件だけで、押すと承認画面が開く。閉じる、失敗、完了、作り直し、取り消し、登録の失効に追いつく');
+  }
   assert.deepEqual(problems, []);
   console.log('すべて成功');
 } finally { await browser.close(); }

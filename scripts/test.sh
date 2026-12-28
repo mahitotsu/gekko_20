@@ -8,4 +8,5 @@ port=$(docker port "$id" 8000/tcp | cut -d: -f2)
 export AWS_ENDPOINT_URL_DYNAMODB="http://127.0.0.1:$port" AWS_REGION=local AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local
 unset AWS_PROFILE AWS_SESSION_TOKEN
 for _ in $(seq 50); do curl -s -o /dev/null "$AWS_ENDPOINT_URL_DYNAMODB" && break; sleep 0.2; done
+[ -f apps/bank-ui/dist/ai-card.html ] || npm run -s build:ui
 npx vitest run "$@"

@@ -47,7 +47,7 @@ async function balanceRow(accountId: string): Promise<{ balance: number; version
   return { balance: r.Item.balance, version: r.Item.version };
 }
 
-type TransactItems = NonNullable<ConstructorParameters<typeof TransactWriteCommand>[0]['TransactItems']>;
+export type TransactItems = NonNullable<ConstructorParameters<typeof TransactWriteCommand>[0]['TransactItems']>;
 /** 一緒に書くはずだった項目の条件が崩れていた。例: 振込がもう承認待ちではない */
 export class StateChangedError extends Error { constructor() { super('状態が変わったため、実行しませんでした'); this.name = 'StateChangedError'; } }
 

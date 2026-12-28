@@ -15,12 +15,14 @@ header{position:relative;overflow:hidden;flex:none;padding:1rem 1.5rem;backgroun
 .sky{padding-bottom:1.5rem}
 .moon{width:128px;height:128px;margin:.75rem .25rem .5rem auto;border-radius:50%;background:var(--moon);color:var(--night)}.moon .gecko{display:block;width:104px;height:104px;transform:translate(13px,15px)}
 .sky h1,.sky .n{position:relative;margin:0}.sky h1{font-size:1.375rem;line-height:1.4;word-break:auto-phrase;text-wrap:balance}.sky .n+*{margin:0}
-.sky.pay h1{font-size:1rem}.sky .n{white-space:nowrap;font-size:min(3rem,12.5vw);font-weight:600;line-height:1.2;letter-spacing:-.01em;font-variant-numeric:tabular-nums}.sky .n small{margin-left:.25rem;font-size:50%}
+.sky.pay h1{font-size:1rem}.sky .n{white-space:nowrap;font-size:min(3rem,12.5vw);font-weight:600;line-height:1.2;letter-spacing:-.01em;font-variant-numeric:tabular-nums}.sky .n small{margin-left:.25rem;font-size:50%}#prefix{margin-right:.5rem;font-size:1rem;font-weight:400;letter-spacing:0}#prefix:empty{display:none}
 /* ヤモリは、振込が済むと月を横切って進む */
 .moon .gecko{transition:transform 1.4s cubic-bezier(.4,0,.2,1)}.paid .moon .gecko{transform:translate(17px,8px)}
 /* 承認では月を小さくし、照らし合わせる金額、名前、口座番号に場所を譲る */
 .pay .moon{width:72px;height:72px;margin:.5rem 0 0 auto}.pay .moon .gecko{width:58px;height:58px;transform:translate(7px,8px)}.pay.paid .moon .gecko{transform:translate(10px,4px)}
-.to{margin:0 0 1rem;padding-bottom:1rem;border-bottom:1px solid var(--rule);line-height:1.35;overflow-wrap:anywhere}.to>span{display:block;color:var(--soft)}.to b{font-size:1.5rem;font-weight:600}.to div{margin-top:.25rem}.to div b{font-variant-numeric:tabular-nums;letter-spacing:.04em}
+.facts{margin:0 0 1rem;padding-bottom:1rem;border-bottom:1px solid var(--rule);line-height:1.35;overflow-wrap:anywhere}.fact>span{display:block;color:var(--soft)}.fact b{font-size:1.5rem;font-weight:600}.fact div{margin-top:.25rem}.fact div b{font-variant-numeric:tabular-nums;letter-spacing:.04em}
+/* 照らし合わせる内容が 2 つ以上あるときは、1 つずつを少し小さくする */
+.many .fact+.fact{display:flex;justify-content:space-between;align-items:baseline;margin-top:.5rem}.many .fact b{font-size:1.25rem;word-break:auto-phrase}.limit{font-size:.9375rem;line-height:1.5;font-weight:600}#rows{display:contents}
 @media (prefers-reduced-motion:reduce){.moon .gecko{transition:none}}
 main{display:flex;flex:1;flex-direction:column}section,form{display:flex;flex:1;flex-direction:column}
 section{padding:1.5rem 1.5rem 0}section>h1{margin:0 0 .75rem;font-size:1.375rem;line-height:1.4}section>h1:focus,.sky h1:focus{outline:0}p{margin:0 0 1rem}
@@ -29,6 +31,9 @@ section{padding:1.5rem 1.5rem 0}section>h1{margin:0 0 .75rem;font-size:1.375rem;
 dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.6rem 1rem;margin:0 0 1.25rem}dt{color:var(--soft)}dd{margin:0;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 /* 主な操作は、親指の届く下端にまとめる */
 .dock{position:sticky;bottom:0;display:grid;gap:.75rem;margin:auto -1.5rem 0;padding:1rem 1.5rem 1.5rem;background:var(--bg)}
+/* 条件の多い承認を縦の短い画面で開いたときも固定しない。条件を見ないまま承認できてしまうため */
+.many~.dock{padding-top:.5rem}
+@media (max-height:760px){.many~.dock{position:static}}
 /* 入力欄がある画面では固定しない。狭い画面で、入力欄を隠すため */
 form .dock{position:static}
 button,a.button{display:inline-flex;align-items:center;justify-content:center;width:100%;min-height:48px;padding:.5rem 1rem;border:1px solid var(--accent);border-radius:var(--r);background:var(--accent);color:var(--on);font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer}

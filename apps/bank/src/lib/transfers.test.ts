@@ -3,8 +3,9 @@ import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { accountOf, balanceOf, linesOf, openAccount, type Account } from './bank.ts';
 import { db } from './db.ts';
+import { latestApproval } from './approvals.ts';
 import { audit, createTestTable } from './testing.ts';
-import { OWN_BANK, balanceAfter, cancelTransfer, challengeOf, executeTransfer, getTransfer, latestTransfer, markPhone, payeesOf, phoneActive, prepareTransfer, rememberPayee } from './transfers.ts';
+import { OWN_BANK, balanceAfter, cancelTransfer, challengeOf, executeTransfer, getTransfer, markPhone, payeesOf, phoneActive, prepareTransfer, rememberPayee } from './transfers.ts';
 
 const decl = { purpose: '生計費の決済', occupation: '会社員' };
 let n = 0;
@@ -106,7 +107,7 @@ describe('振込', () => {
   });
   it('小窓に知らせるのは、本人が最後に用意した 1 件だけ。済み、取り消し、期限切れは承認待ちにならない', async () => {
     const [a, b] = [await person('甲'), await person('乙')];
-    const latest = async (x: Account) => { const l = await latestTransfer(x.userId); return l && [l.transfer.id, l.status]; };
+    const latest = async (x: Account) => { const l = await latestApproval(x.userId); return l && [l.id, l.status]; };
     expect(await latest(a)).toBeUndefined();
     await prepareTransfer(a.userId, other, 1);
     const two = (await prepareTransfer(a.userId, other, 2)).transfer;

@@ -19,6 +19,8 @@ export interface BankStackProps extends StackProps {
   domain: string;
   zone: { hostedZoneId: string; zoneName: string };
   certificate: acm.ICertificate;
+  /** AI 用カードで払えるお店のドメイン。注文の問い合わせ先を、ここに固定する */
+  shopDomain: string;
 }
 
 export class BankStack extends Stack {
@@ -51,9 +53,10 @@ export class BankStack extends Stack {
     const issuer = `https://${props.domain}`;
     // コネクタの URL。トークンの宛先にもなるので、変えると接続がやり直しになる
     const resource = `${issuer}/bank/mcp`;
+    const merchantOrigin = `https://${props.shopDomain}`;
     const auth = fn('Auth', 'apps/bank/src/auth/index.ts', {
       AUTH_TABLE: authTable.tableName, BANK_TABLE: bankTable.tableName, RESOURCE: resource,
-      PUBLIC_HOST: props.domain,
+      PUBLIC_HOST: props.domain, ISSUER: issuer, MERCHANT_ORIGIN: merchantOrigin,
     });
     authTable.grantReadWriteData(auth);
     bankTable.grantReadWriteData(auth);
@@ -99,7 +102,7 @@ export class BankStack extends Stack {
     new route53.ARecord(this, 'A', { zone, recordName: props.domain, target });
     new route53.AaaaRecord(this, 'Aaaa', { zone, recordName: props.domain, target });
 
-    const mcp = fn('Mcp', 'apps/bank/src/mcp/index.ts', { BANK_TABLE: bankTable.tableName, ISSUER: issuer, RESOURCE: resource });
+    const mcp = fn('Mcp', 'apps/bank/src/mcp/index.ts', { BANK_TABLE: bankTable.tableName, ISSUER: issuer, RESOURCE: resource, MERCHANT_ORIGIN: merchantOrigin });
     bankTable.grantReadWriteData(mcp);
     const mcpUrl = mcp.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.NONE });
 

@@ -1,24 +1,21 @@
 import { createHash } from 'node:crypto';
 import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@modelcontextprotocol/ext-apps/server';
-import { CLIENT_CAPABILITIES_META_KEY, McpServer, createMcpHandler, inputRequired, inputResponse, type McpRequestContext } from '@modelcontextprotocol/server';
+import { CLIENT_CAPABILITIES_META_KEY, McpServer, ResourceTemplate, createMcpHandler, inputRequired, inputResponse, type McpRequestContext } from '@modelcontextprotocol/server';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
 import { accountOf, balanceOf, linesOf, type Account } from '../lib/bank.ts';
+import { openCardOf, remainingOf } from '../lib/cards.ts';
 import { env } from '../lib/db.ts';
 import { fromResponse, toRequest, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
 import { BANKS, MAX_AMOUNT, TransferError, balanceAfter, cancelTransfer, getTransfer, payeesOf, phoneActive, prepareTransfer, rememberPayee, type Bank, type Payee, type Transfer, type TransferStatus } from '../lib/transfers.ts';
 import { addDays, addMonths, lastDayOf, monthOf, nowJst, todayJst, SAMPLE_MONTHS, type Line } from '@gekko/core';
-import balanceHtml from '../../../bank-ui/dist/balance.html';
-import transactionsHtml from '../../../bank-ui/dist/transactions.html';
-import transferHtml from '../../../bank-ui/dist/transfer.html';
+import { registerAiCard } from './ai-card.ts';
+import { BALANCE, SCREENS, TRANSACTIONS, TRANSFER, screenOf } from './screens.ts';
 import icon from '../../dist/icon.txt';
 
 const issuer = env('ISSUER').replace(/\/$/, '');
 const resource = env('RESOURCE');
 const jwks = createRemoteJWKSet(new URL(`${issuer}/jwks`));
-const TRANSFER = 'ui://gekko/transfer.html';
-const BALANCE = 'ui://gekko/balance.html';
-const TRANSACTIONS = 'ui://gekko/transactions.html';
 /** 質問フォームの「ほかの相手」 */
 const OTHER = 'other';
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
@@ -57,17 +54,17 @@ function build(ctx: McpRequestContext): McpServer {
     capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
   });
 
-  for (const [name, uri, text] of [
-    ['残高', BALANCE, balanceHtml], ['明細', TRANSACTIONS, transactionsHtml], ['振込', TRANSFER, transferHtml],
-  ] as const) {
-    registerAppResource(server, name, uri, { mimeType: RESOURCE_MIME_TYPE }, async () => ({
-      contents: [{ uri, mimeType: RESOURCE_MIME_TYPE, text, _meta: { ui: { prefersBorder: true, domain: viewDomain } } }],
-    }));
-  }
+  const page = (uri: string, text: string) => ({ contents: [{ uri, mimeType: RESOURCE_MIME_TYPE, text, _meta: { ui: { prefersBorder: true, domain: viewDomain } } }] });
+  for (const { title, uri, html } of SCREENS) registerAppResource(server, title, uri, { mimeType: RESOURCE_MIME_TYPE }, async () => page(uri, html));
+  server.registerResource('前の版の画面', new ResourceTemplate('ui://gekko/{file}', { list: undefined }), { mimeType: RESOURCE_MIME_TYPE }, async (uri) => {
+    const s = screenOf(uri.href);
+    if (!s) throw new Error('その画面はありません');
+    return page(uri.href, s.html);
+  });
 
   registerAppTool(server, 'get_balance', {
     title: '残高',
-    description: 'ログイン中の利用者の、普通預金の残高と、この 1 か月の残高の動き、入出金の合計を調べ、画面に出す。ダミー銀行なので実際のお金ではない。',
+    description: 'ログイン中の利用者の、普通預金の残高と、この 1 か月の残高の動き、入出金の合計を調べ、画面に出す。AI 用カードに取り分けたお金は残高に含まず、別に伝える。ダミー銀行なので実際のお金ではない。',
     inputSchema: {},
     annotations: READ_ONLY,
     _meta: { ui: { resourceUri: BALANCE } },
@@ -77,7 +74,9 @@ function build(ctx: McpRequestContext): McpServer {
     const asOf = nowJst();
     const today = asOf.slice(0, 10);
     const from = addMonths(today, -1);
-    const [balance, lines] = await Promise.all([balanceOf(a.accountId), linesOf(a.accountId, from, today)]);
+    const [balance, lines, aiCard] = await Promise.all([
+      balanceOf(a.accountId), linesOf(a.accountId, from, today), openCardOf(userId).then((c) => c && remainingOf(c)),
+    ]);
     // 日ごとの終わりの残高。明細は新しい順なので、各日の最初の 1 件がその日の終わりに当たる
     const ends = new Map<string, number>();
     for (const l of lines) if (!ends.has(l.at.slice(0, 10))) ends.set(l.at.slice(0, 10), l.balance);
@@ -86,9 +85,9 @@ function build(ctx: McpRequestContext): McpServer {
     let last = oldest ? oldest.balance - oldest.amount : balance;
     for (let d = from; d <= today; d = addDays(d, 1)) { last = ends.get(d) ?? last; days.push({ day: d, balance: last }); }
     const top = lines.filter((l) => l.amount > 0).sort((x, y) => y.amount - x.amount)[0];
-    const data = { last4: a.number.slice(-4), balance, asOf, from, days, topDeposit: top && { day: top.at.slice(0, 10), category: top.category }, ...totals(lines) };
+    const data = { last4: a.number.slice(-4), balance, asOf, from, days, topDeposit: top && { day: top.at.slice(0, 10), category: top.category }, aiCard, ...totals(lines) };
     return {
-      content: [{ type: 'text' as const, text: `普通預金（末尾 ${data.last4}）の残高は ${yen(balance)} です（${asOf.replace('T', ' ')} 時点）。この 1 か月（${from} から今日まで）の入金の合計は ${yen(data.in)}、出金の合計は ${yen(data.out)}。画面に表示済み。` }],
+      content: [{ type: 'text' as const, text: `普通預金（末尾 ${data.last4}）の残高は ${yen(balance)} です（${asOf.replace('T', ' ')} 時点）。${aiCard === undefined ? '' : `ほかに、AI 用カードに ${yen(aiCard)} を取り分けてある。`}この 1 か月（${from} から今日まで）の入金の合計は ${yen(data.in)}、出金の合計は ${yen(data.out)}。画面に表示済み。` }],
       structuredContent: data,
     };
   });
@@ -234,7 +233,7 @@ function build(ctx: McpRequestContext): McpServer {
 
   registerAppTool(server, 'prepare_transfer', {
     title: '振込の確認',
-    description: `振込を用意し、宛先と金額の確認画面を出す。この時点ではお金は動かない。利用者が画面から銀行のページを開き、パスキーで承認したときだけ振り込まれる。相手は、payeeId か、bank と accountNumber の組で指定する。金額や相手を推測で埋めず、足りなければ ask_transfer で聞く。振込は承認した時にすぐ実行され、予約や日付の指定はできない。利用者が明日などの日を指定したら、予約できないことを伝え、今振り込むか、その日に改めて頼むかを聞く。日の指定がなければ、すぐに用意する。直したいと言われたら、新しい内容でもう一度呼ぶ（前の承認待ちは使えなくなる）。`,
+    description: `振込を用意し、宛先と金額の確認画面を出す。この時点ではお金は動かない。利用者が画面から銀行のページを開き、パスキーで承認したときだけ振り込まれる。相手は、payeeId か、bank と accountNumber の組で指定する。金額や相手を推測で埋めず、足りなければ ask_transfer で聞く。振込は承認した時にすぐ実行され、予約や日付の指定はできない。利用者が明日などの日を指定したら、予約できないことを伝え、今振り込むか、その日に改めて頼むかを聞く。日の指定がなければ、すぐに用意する。直したいと言われたら、新しい内容でもう一度呼ぶ（前の承認待ちは、AI 用カードのものも含めて使えなくなる）。`,
     inputSchema: {
       payeeId: z.string().max(40).optional().describe('find_payees か ask_transfer が返した目印（payee- で始まる）'),
       bank: z.enum(BANKS).optional().describe('候補にない相手の銀行名'),
@@ -256,6 +255,8 @@ function build(ctx: McpRequestContext): McpServer {
       throw e;
     }
   });
+
+  registerAiCard(server, userId, NO_ACCOUNT);
 
   // 画面だけが使う。残高と明細の画面に、自分の口座番号を全桁で出すため。Claude が受け取る get_balance と list_transactions の結果には入れない
   registerAppTool(server, 'get_account_number', {

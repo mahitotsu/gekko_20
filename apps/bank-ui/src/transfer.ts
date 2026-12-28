@@ -16,7 +16,7 @@ const TITLE: Record<Status, string> = {
 };
 const NOTE: Record<Status, string> = {
   PENDING: '', DONE: '', CANCELLED: 'お金は動いていません。', FAILED: '承認の時点で残高が足りないなどの理由で、実行できませんでした。お金は動いていません。',
-  EXPIRED: 'お金は動いていません。もう一度用意すると、続けられます。', SUPERSEDED: '新しい振込を用意したので、こちらは承認できません。お金は動いていません。',
+  EXPIRED: 'お金は動いていません。もう一度用意すると、続けられます。', SUPERSEDED: '新しい手続きを用意したので、こちらは承認できません。お金は動いていません。',
 };
 let t: Transfer | undefined;
 let known = false; // サーバーで今の状態を確かめたか

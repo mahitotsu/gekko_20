@@ -136,7 +136,7 @@ export async function getOpening(uid: string): Promise<Opening | undefined> {
 
 /**
  * 承認用に登録した「スマホ」の小窓。1 口座に 1 台で、期限はない。別の端末を登録すると、記録を上書きするので前の端末は使えなくなる。
- * サーバーには目印のハッシュだけを残す。登録した端末でできるのは、承認待ちの振込を見ることだけ
+ * サーバーには目印のハッシュだけを残す。登録した端末でできるのは、承認待ちの手続きを見ることだけ
  */
 const phoneKey = (userId: string) => ({ pk: `USER#${userId}`, sk: 'PHONE' });
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');

@@ -5,9 +5,11 @@ import { NameTakenError, accountOf, assertNameFree, openAccount } from '../lib/b
 import { env, now } from '../lib/db.ts';
 import { nodeBridge, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
 import { parseDeclaration, parseTestName, readIcChip } from '../lib/opening.ts';
-import { challengeOf, executeTransfer, getTransfer, latestTransfer, markPhone, type Transfer, type TransferStatus } from '../lib/transfers.ts';
+import { closedReason, getApproval, latestApproval } from '../lib/approvals.ts';
+import { markPhone } from '../lib/transfers.ts';
 import { TICK_JS, approvePage, loginPage, messagePage, openPage, phonePage, phoneRegisterPage, phoneStartPage } from '../pages/pages.ts';
 import { authenticationOptions, finishRegistration, registrationOptions, verifyPasskey } from './passkey.ts';
+import { MERCHANT_PATHS, merchantRequest } from './merchant.ts';
 import { bankResource, createProvider } from './provider.ts';
 import { getOpening, hasPhone, phoneUser, putChallenge, putOpening, registerPhone, takeChallenge } from './store.ts';
 import logoSvg from '../../dist/logo.svg.txt';
@@ -25,11 +27,14 @@ const html = (res: ServerResponse, body: string, status = 200) => {
 const json = (res: ServerResponse, body: unknown, status = 200) =>
   void res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body));
 
-async function readJson(req: IncomingMessage): Promise<any> {
-  if (!req.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'JSON で送ってください');
+async function readText(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const c of req) chunks.push(c as Buffer);
-  return JSON.parse(Buffer.concat(chunks).toString() || '{}');
+  return Buffer.concat(chunks).toString();
+}
+async function readJson(req: IncomingMessage): Promise<any> {
+  if (!req.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'JSON で送ってください');
+  return JSON.parse((await readText(req)) || '{}');
 }
 
 async function completeLogin(provider: Provider, req: IncomingMessage, res: ServerResponse, userId: string) {
@@ -103,10 +108,6 @@ async function open(provider: Provider, host: string, uid: string, step: string,
   return json(res, { next: await completeLogin(provider, req, res, o.userId) });
 }
 
-const viewOf = (t: Transfer) => ({
-  id: t.id, name: t.name, bank: t.bank, number: t.number, fromNumber: t.fromNumber ?? `…${t.fromLast4}`, amount: t.amount, minutes: Math.ceil((t.expiresAt - now()) / 60),
-});
-
 // __Host- を付けると、ほかのドメインやパスからは書き換えられない。
 // Lax にするのは、会話のリンクから開いても登録済みと分かるようにするため。ほかのサイトからの POST には付かない
 const PHONE_COOKIE = '__Host-gekko-device';
@@ -115,7 +116,7 @@ const phoneCookie = (token: string) => `${PHONE_COOKIE}=${token}; Path=/; Max-Ag
 
 /**
  * 会話の横に置く「スマホ」の小窓。最初の 1 回だけ、パスキー → 本人確認（模擬）の順で端末を登録する。順番はサーバーが守らせる。
- * 登録した端末でできるのは、自分の承認待ちの振込を見ることだけ。承認には、振込ごとの署名が要る
+ * 登録した端末でできるのは、自分の承認待ちの手続きを見ることだけ。承認には、手続きごとの署名が要る
  */
 async function phone(host: string, path: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   const get = req.method === 'GET', post = req.method === 'POST';
@@ -153,17 +154,11 @@ async function phone(host: string, path: string, req: IncomingMessage, res: Serv
     const userId = await user();
     if (!userId) throw new HttpError(401, 'この端末は登録されていません。');
     if (body?.beat === true) await markPhone(userId);
-    const latest = await latestTransfer(userId);
-    json(res, latest ? { id: latest.transfer.id, status: latest.status, transfer: latest.status === 'PENDING' ? viewOf(latest.transfer) : undefined } : {});
+    const latest = await latestApproval(userId);
+    json(res, latest ? { id: latest.id, status: latest.status, view: latest.status === 'PENDING' ? await latest.view() : undefined } : {});
   } else return false;
   return true;
 }
-
-/** 承認待ちでない振込を開いたときの知らせ */
-const CLOSED: Record<Exclude<TransferStatus, 'PENDING'>, string> = {
-  DONE: 'この振込は、もう済んでいます。', CANCELLED: 'この振込は取り消されています。お金は動いていません。', EXPIRED: '承認の期限が切れました。お金は動いていません。Claude の会話からやり直してください。',
-  SUPERSEDED: '新しい振込を用意したため、この振込は承認できません。Claude の会話で、新しいほうの画面から進んでください。', FAILED: '残高が足りないなどの理由で、振り込めませんでした。お金は動いていません。',
-};
 
 async function route(provider: Provider, host: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const path = new URL(req.url!, `https://${host}`).pathname;
@@ -203,25 +198,28 @@ async function route(provider: Provider, host: string, req: IncomingMessage, res
   const a = path.match(/^\/approve\/([\w-]{20,64})(?:\/(options|verify))?$/);
   if (a) {
     const [, id, step] = a;
-    const found = await getTransfer(id!);
-    if (!found) throw new HttpError(404, 'この振込は見つかりません。');
-    const { transfer: t, status } = found;
-    if (status !== 'PENDING') throw new HttpError(409, CLOSED[status]);
-    if (get && !step) {
-      return html(res, approvePage(viewOf(t)));
-    }
+    const x = await getApproval(id!);
+    if (!x) throw new HttpError(404, 'この手続きは見つかりません。');
+    if (x.status !== 'PENDING') throw new HttpError(409, closedReason(x));
+    if (get && !step) return html(res, approvePage(await x.view()));
     if (post && step === 'options') {
       await readJson(req);
-      return json(res, await authenticationOptions(host, challengeOf(t), t.userId));
+      return json(res, await authenticationOptions(host, x.challenge, x.userId));
     }
     if (post && step === 'verify') {
-      const userId = await verifyPasskey(host, challengeOf(t), await readJson(req));
-      if (userId !== t.userId) throw new HttpError(403, '口座の持ち主のパスキーではありません。');
-      const result = await executeTransfer(t);
-      if (result !== 'DONE') throw new HttpError(409, result === 'PENDING' ? '実行できませんでした。もう一度お試しください。' : CLOSED[result]);
-      const at = (await getTransfer(t.id))!.transfer.doneAt!;
+      const userId = await verifyPasskey(host, x.challenge, await readJson(req));
+      if (userId !== x.userId) throw new HttpError(403, '口座の持ち主のパスキーではありません。');
+      const result = await x.execute();
+      if (result !== 'DONE') throw new HttpError(409, closedReason(x, result));
+      const at = (await getApproval(x.id))!.doneAt!;
       return json(res, { doneAt: `${Number(at.slice(5, 7))}月${Number(at.slice(8, 10))}日 ${at.slice(11, 16)}` });
     }
+  }
+
+  // お店からの請求と返金。利用者のブラウザは使わない
+  if (post && MERCHANT_PATHS.includes(path)) {
+    const r = await merchantRequest(path, await readText(req));
+    return json(res, r.body, r.status);
   }
 
   if (path.startsWith('/phone') && await phone(host, path, req, res)) return;

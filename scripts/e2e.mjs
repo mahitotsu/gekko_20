@@ -1,4 +1,4 @@
-/** 公開した環境の通し試験。仮想のパスキーを使い、口座開設 → 残高・明細 → 振込の用意 → 承認 を実際の AWS に対して通す */
+/** 公開した環境の通し試験。仮想のパスキーを使い、口座開設 → 残高・明細 → 振込の用意 → 承認 → AI 用カードでの買い物 を実際の AWS に対して通す */
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -8,7 +8,8 @@ import { DeleteCommand, DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-
 import { chromium } from '@playwright/test';
 import { passkeysOf, removeUsers } from './accounts.mjs';
 
-const out = JSON.parse(await readFile(new URL('../infra/outputs.json', import.meta.url), 'utf8')).GekkoBank;
+const outputs = JSON.parse(await readFile(new URL('../infra/outputs.json', import.meta.url), 'utf8'));
+const out = outputs.GekkoBank, SHOP = outputs.KokageMarket.ConnectorUrl;
 const { ConnectorUrl: MCP, AuthUrl: AUTH, McpDirectUrl: DIRECT, GatewayDirectUrl: GATEWAY, BankTableName: TABLE, AuthTableName: AUTH_TABLE } = out;
 const REDIRECT = 'http://127.0.0.1:8976/callback';
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }));
@@ -143,21 +144,24 @@ try {
     const l = await rpc(MCP, token, 'tools/list', {}, v);
     assert.equal(l.status, 200, JSON.stringify(l.body));
     const tools = Object.fromEntries(l.body.result.tools.map((t) => [t.name, t]));
-    assert.deepEqual(Object.keys(tools).sort(), ['ask_transfer', 'cancel_transfer', 'find_payees', 'get_account_number', 'get_balance', 'get_transfer', 'list_transactions', 'prepare_transfer', 'read_transactions']);
-    for (const n of ['read_transactions', 'find_payees', 'ask_transfer']) assert.equal(tools[n]._meta?.ui, undefined);
-    for (const n of ['get_transfer', 'cancel_transfer', 'get_account_number']) assert.deepEqual(tools[n]._meta.ui.visibility, ['app']);
+    assert.deepEqual(Object.keys(tools).sort(), ['ask_ai_card', 'ask_transfer', 'cancel_ai_card', 'cancel_transfer', 'close_ai_card', 'find_payees', 'get_account_number', 'get_ai_card', 'get_balance', 'get_card_state', 'get_transfer', 'list_transactions', 'pay_order', 'prepare_ai_card', 'prepare_card_resume', 'prepare_transfer', 'read_transactions', 'stop_ai_card']);
+    for (const n of ['read_transactions', 'find_payees', 'ask_transfer', 'ask_ai_card', 'stop_ai_card', 'close_ai_card']) assert.equal(tools[n]._meta?.ui, undefined);
+    for (const n of ['get_transfer', 'cancel_transfer', 'get_account_number', 'get_card_state', 'cancel_ai_card', 'prepare_card_resume']) assert.deepEqual(tools[n]._meta.ui.visibility, ['app']);
     assert.equal(tools.prepare_transfer.annotations.readOnlyHint, false);
     assert.match(tools.prepare_transfer.description, /予約や日付の指定はできない/);
     let size = 0;
-    for (const [name, uri] of [['get_balance', 'ui://gekko/balance.html'], ['list_transactions', 'ui://gekko/transactions.html'], ['prepare_transfer', 'ui://gekko/transfer.html']]) {
-      assert.equal(tools[name]._meta.ui.resourceUri, uri);
+    for (const [name, file] of [['get_balance', 'balance'], ['list_transactions', 'transactions'], ['prepare_transfer', 'transfer'], ['prepare_ai_card', 'ai-card'], ['pay_order', 'payment']]) {
+      const uri = tools[name]._meta.ui.resourceUri;
+      assert.match(uri, new RegExp(`^ui://gekko/${file}\\.[0-9a-f]{10}\\.html$`));
       const page = (await rpc(MCP, token, 'resources/read', { uri }, v)).body.result?.contents[0];
       assert.equal(page?.mimeType, 'text/html;profile=mcp-app');
       assert.match(page.text, /ゲッコー銀行（ダミー）/);
       assert.equal(page._meta.ui.domain, `${createHash('sha256').update(MCP).digest('hex').slice(0, 32)}.claudemcpcontent.com`);
+      // 前の版の URI でも、今の画面を返す
+      assert.equal((await rpc(MCP, token, 'resources/read', { uri: `ui://gekko/${file}.html` }, v)).body.result?.contents[0].text, page.text);
       size += page.text.length;
     }
-    ok(`MCP ${v}: ツール名、_meta.ui、画面が欠けずに届く`, `画面 3 種類、${size} 文字`);
+    ok(`MCP ${v}: ツール名、_meta.ui、画面が欠けずに届く`, `画面 5 種類、${size} 文字`);
   }
   const d = await rpc(MCP, token, 'server/discover', {}, '2026-07-28');
   assert.ok(d.body.result?.supportedVersions.includes('2026-07-28'), JSON.stringify(d.body));
@@ -337,7 +341,7 @@ try {
   await phone.waitForLoadState();
   assert.equal(await phone.evaluate(() => innerWidth), 420);
   assert.equal((await nextOf(phone)).status, 401);
-  const waiting = (page) => page.getByRole('heading', { name: '振込の通知を待っています' }).waitFor();
+  const waiting = (page) => page.getByRole('heading', { name: '承認の通知を待っています' }).waitFor();
   /** 端末を登録し、Cookie を返す。途中では、まだ登録されていないことも確かめる */
   const register = async (page, replaces) => {
     await page.click('#register');
@@ -403,10 +407,71 @@ try {
   assert.deepEqual([await withCookie(cookie.value), await withCookie(cookie2.value)], [401, 200]);
   await prepare(50);
   await second.locator('#notice').waitFor({ timeout: 10000 });
+  // 複製したパスキーは署名の回数が別々に進み、古いほうは断られる。最後に使った窓のパスキーを、元の窓に引き継ぐ
+  const stale = keys.get(hanako);
+  await stale.cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId: stale.authenticatorId });
+  await addKeys(hanako, second);
   await phone.close(); await second.close();
   ok('別の端末で登録すると、前の端末は使えなくなり、通知は新しい端末に届く');
 
-  // 6. 段階 0 でパスキーだけを登録した人。この試験で作った口座の記録を消して、同じ状態を作る
+  // 6. AI 用カードでの買い物。承認は発行の 1 回と、停止の解除だけ
+  const shop = async (name, args) => { const r = await rpc(SHOP, undefined, 'tools/call', { name, arguments: args }); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body.result.content[0].text; };
+  const order = async (productId, quantity = 1) => (await shop('create_order', { items: [{ productId, quantity }] })).match(/order-[\w-]+/)[0];
+  const pay = async (orderId, t = token) => (await call(t, 'pay_order', { orderId })).structuredContent;
+  const before6 = await balanceNow(token);
+  const askCard = async (more = {}) => (await rpc(MCP, token, 'tools/call', { name: 'ask_ai_card', arguments: { total: 5000 }, ...more }, '2026-07-28', form)).body.result;
+  const cardFields = (await askCard()).inputRequests.card.params.requestedSchema.properties;
+  assert.deepEqual([cardFields.perPayment.oneOf.map((o) => o.title), cardFields.days.oneOf.length, cardFields.hidamari.type], [['1,000円', '2,000円', '3,000円', '5,000円'], 5, 'boolean']);
+  assert.match((await askCard(accept('card', { perPayment: '2000', days: '7', hidamari: true }))).content[0].text, /合計 5,000円[\s\S]*2,000円[\s\S]*ひだまり日用品店、7 日間/);
+  ok('AI 用カードの条件は、金額と日数を選択肢で聞く');
+  const cardMade = await call(token, 'prepare_ai_card', { total: 5000, perPayment: 2000, shops: ['ひだまり日用品店'], days: 7 });
+  const cardId = cardMade.structuredContent.id;
+  for (const x of [numberH, '/approve/']) assert.ok(!JSON.stringify(cardMade).includes(x), x);
+  const cardState = async (t = token) => (await call(t, 'get_card_state', { id: cardId })).structuredContent;
+  assert.equal(await cardState(tokenT), undefined);
+  const approveCard = async (heading, label) => {
+    await hanako.goto((await cardState()).approveUrl);
+    if (process.argv[2]) await hanako.screenshot({ path: `${process.argv[2]}/live-${label}.png` });
+    await hanako.click('#ok'); await hanako.getByRole('heading', { name: heading }).waitFor();
+  };
+  assert.equal(await balanceNow(token), before6);
+  await approveCard('AI 用カードを発行しました', 'card');
+  const b6 = (await call(token, 'get_balance', {})).structuredContent;
+  assert.deepEqual([b6.balance, b6.aiCard], [before6 - 5000, 5000]);
+  ok('AI 用カードは、パスキーで承認すると、合計と同じ額が普通預金から取り分けられる');
+  const o1 = await order('hidamari-detergent');
+  assert.match(await shop('get_order', { orderId: o1 }), /未払い/);
+  const paid = await pay(o1);
+  assert.deepEqual([paid.result, paid.shop, paid.amount, paid.remaining], ['PAID', 'ひだまり日用品店', 780, 4220], JSON.stringify(paid));
+  assert.match(paid.number, /^\w{4}-\w{4}-\w{4}$/);
+  const kept = await shop('get_order', { orderId: o1 });
+  assert.match(kept, /支払い済み/); assert.ok(kept.includes(paid.number), kept);
+  assert.deepEqual([(await pay(o1)).number, (await cardState()).remaining, await balanceNow(token)], [paid.number, 4220, before6 - 5000]);
+  ok('条件の中なら、銀行のページに出ずに払える。同じ注文は 2 重に払わない');
+  const cheap = await order('hidamari-soap');
+  for (const [id6, why, t] of [[await order('hidamari-towel'), /1 回の上限/, token], [await order('asatsuyu-jam'), /使えるお店/, token], [cheap, /カードがありません/, tokenT]]) {
+    const r = await pay(id6, t);
+    assert.equal(r.result, 'DECLINED'); assert.match(r.reason, why);
+  }
+  for (const path of ['authorize', 'refund']) assert.equal((await fetch(`${AUTH}/card/${path}`, { method: 'POST', headers: { 'content-type': 'application/jose' }, body: 'x.y.z' })).status, 401);
+  assert.equal((await cardState()).remaining, 4220);
+  await call(token, 'stop_ai_card', {});
+  assert.match((await pay(cheap)).reason, /停止中/);
+  await call(token, 'prepare_card_resume', { id: cardId });
+  assert.equal((await cardState()).status, 'STOPPED');
+  await approveCard('停止を解除しました', 'resume');
+  assert.equal((await pay(cheap)).result, 'PAID');
+  ok('上限超え、選んでいない店、他人、署名のない請求、停止中は断る。停止の解除には承認が要る');
+  assert.match(await shop('return_order', { orderId: o1 }), /返品済み/);
+  assert.equal((await cardState()).remaining, 5000 - 248);
+  assert.match((await call(token, 'close_ai_card', {})).content[0].text, /4,752円/);
+  assert.equal(await balanceNow(token), before6 - 248);
+  assert.match(await shop('return_order', { orderId: cheap }), /返品済み/);
+  assert.equal(await balanceNow(token), before6);
+  assert.equal((await cardState()).status, 'CLOSED');
+  ok('返品はカードに戻り、解約すると残額が普通預金に戻る。解約した後の返品は普通預金に戻る');
+
+  // 7. 段階 0 でパスキーだけを登録した人。この試験で作った口座の記録を消して、同じ状態を作る
   await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `USER#${sub(tokenT)}`, sk: 'ACCOUNT' } }));
   const none = await call(tokenT, 'get_balance', {});
   assert.equal(none.isError, true);

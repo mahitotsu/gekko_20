@@ -1,0 +1,205 @@
+/** 公開する Lambda の入り口を、手元で通しで動かす。MCP の呼び出し → 承認ページ（本物の形式のパスキーの署名）→ お店 → 支払い */
+import { createHash, generateKeyPairSync, randomBytes, sign as signBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { CreateTableCommand } from '@aws-sdk/client-dynamodb';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { savePasskey } from './auth/store.ts';
+import { accountOf, balanceOf, openAccount } from './lib/bank.ts';
+import { db } from './lib/db.ts';
+import type { UrlEvent, UrlResult } from './lib/lambda-http.ts';
+import { NOTE } from './pages/views.ts';
+import { createTestTable } from './lib/testing.ts';
+
+type Handler = (e: UrlEvent) => Promise<UrlResult>;
+const HOST = 'bank.test', RESOURCE = `https://${HOST}/bank/mcp`;
+const servers: Server[] = [];
+let mcp: Handler, auth: Handler, shop: Handler, jwt: CryptoKey, issuer: string;
+const event = (method: string, path: string, body?: string, headers: Record<string, string> = {}): UrlEvent => ({ rawPath: path, rawQueryString: '', headers, body, isBase64Encoded: false, requestContext: { domainName: HOST, http: { method } } });
+const textOf = (r: UrlResult) => (r.isBase64Encoded ? Buffer.from(r.body, 'base64').toString() : r.body);
+const listen = async (f: (method: string, path: string, body: string, headers: Record<string, string>) => Promise<UrlResult>) => {
+  const s = createServer(async (q, r) => {
+    const c: Buffer[] = []; for await (const x of q) c.push(x as Buffer);
+    const x = await f(q.method!, q.url!, Buffer.concat(c).toString(), q.headers as Record<string, string>);
+    r.writeHead(x.statusCode, x.headers).end(textOf(x));
+  });
+  servers.push(s);
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+  return `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+};
+
+beforeAll(async () => {
+  await createTestTable();
+  const base = process.env.BANK_TABLE!;
+  const text = (AttributeName: string) => ({ AttributeName, AttributeType: 'S' as const });
+  const KeySchema = [{ AttributeName: 'pk', KeyType: 'HASH' as const }, { AttributeName: 'sk', KeyType: 'RANGE' as const }];
+  await db.send(new CreateTableCommand({ TableName: process.env.SHOP_TABLE = `${base}-shop`, BillingMode: 'PAY_PER_REQUEST', AttributeDefinitions: [text('pk'), text('sk')], KeySchema }));
+  await db.send(new CreateTableCommand({
+    TableName: process.env.AUTH_TABLE = `${base}-auth`, BillingMode: 'PAY_PER_REQUEST', AttributeDefinitions: [text('pk'), text('sk'), text('gsi1pk')], KeySchema,
+    GlobalSecondaryIndexes: [{ IndexName: 'gsi1', KeySchema: [{ AttributeName: 'gsi1pk', KeyType: 'HASH' }], Projection: { ProjectionType: 'ALL' } }],
+  }));
+  const pair = await generateKeyPair('RS256');
+  jwt = pair.privateKey;
+  const jwks = JSON.stringify({ keys: [{ ...(await exportJWK(pair.publicKey)), alg: 'RS256', kid: 'k' }] });
+  issuer = await listen(async (method, path, body, headers) => (path === '/jwks' ? { statusCode: 200, headers: { 'content-type': 'application/json' }, body: jwks, isBase64Encoded: false } : auth(event(method, path, body, headers))));
+  process.env.MERCHANT_ORIGIN = await listen((method, path, body, headers) => shop(event(method, path, body || undefined, headers)));
+  Object.assign(process.env, { ISSUER: issuer, BANK_ORIGIN: issuer, RESOURCE, PUBLIC_HOST: HOST });
+  [mcp, auth, shop] = (await Promise.all([import('./mcp/index.ts'), import('./auth/index.ts'), import('../../shop/src/index.ts')])).map((m) => m.handler) as [Handler, Handler, Handler];
+});
+afterAll(() => servers.forEach((s) => s.close()));
+
+const sha = (x: string | Buffer) => createHash('sha256').update(x).digest();
+async function person(name: string) {
+  const userId = `h-${name}`;
+  await openAccount(userId, { name, kana: '', birthday: '1990-04-01', address: '月見市' }, { purpose: 'x', occupation: 'x' }, userId);
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const { x, y } = publicKey.export({ format: 'jwk' }), credentialId = randomBytes(16).toString('base64url');
+  // COSE の形の公開鍵（EC2、ES256、P-256）
+  const cose = Buffer.concat([Buffer.from('a5010203262001215820', 'hex'), Buffer.from(x!, 'base64url'), Buffer.from('225820', 'hex'), Buffer.from(y!, 'base64url')]);
+  await savePasskey({ credentialId, userId, publicKey: cose.toString('base64url'), counter: 0 });
+  const token = await new SignJWT({ scope: 'bank', client_id: 't' }).setProtectedHeader({ alg: 'RS256', kid: 'k', typ: 'at+jwt' }).setIssuer(issuer).setAudience(RESOURCE).setSubject(userId).setIssuedAt().setExpirationTime('5m').sign(jwt);
+  const accountId = (await accountOf(userId))!.accountId;
+  return {
+    userId, balance: () => balanceOf(accountId),
+    call: async (tool: string, args: object = {}, more: object = {}, capabilities: object = { elicitation: { form: {} } }) => rpc(mcp, '/mcp', { name: tool, arguments: args, ...more }, { authorization: `Bearer ${token}` }, capabilities),
+    list: () => rpc(mcp, '/mcp', {}, { authorization: `Bearer ${token}` }, {}, 'tools/list'),
+    read: (uri: string) => rpc(mcp, '/mcp', { uri }, { authorization: `Bearer ${token}`, 'mcp-name': uri }, {}, 'resources/read'),
+    /** 承認ページの用意した内容に、パスキーで署名する */
+    signature: (challenge: string) => {
+      const client = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin: `https://${HOST}` }));
+      const data = Buffer.concat([sha(HOST), Buffer.from([5]), Buffer.alloc(4)]);
+      const b = (v: Buffer) => v.toString('base64url');
+      return { id: credentialId, rawId: credentialId, type: 'public-key', clientExtensionResults: {}, response: { clientDataJSON: b(client), authenticatorData: b(data), signature: b(signBytes('sha256', Buffer.concat([data, sha(client)]), privateKey)) } };
+    },
+  };
+}
+const VERSION = '2026-07-28';
+async function rpc(h: Handler, path: string, params: Record<string, unknown>, headers: Record<string, string> = {}, capabilities: object = {}, method = 'tools/call'): Promise<any> {
+  const _meta = { 'io.modelcontextprotocol/protocolVersion': VERSION, 'io.modelcontextprotocol/clientInfo': { name: 't', version: '0' }, 'io.modelcontextprotocol/clientCapabilities': capabilities };
+  const r = await h(event('POST', path, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params, _meta } }), {
+    'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': VERSION, 'mcp-method': method, ...(params.name ? { 'mcp-name': String(params.name) } : {}), ...headers,
+  }));
+  if (method !== 'resources/read') expect(r.statusCode, r.body).toBe(200);
+  const body = JSON.parse(r.body);
+  return body.result ?? body.error;
+}
+const said = (r: any) => r.content.map((c: any) => c.text).join('\n') as string;
+const visit = async (method: string, path: string, body?: object) => { const r = await auth(event(method, path, body && JSON.stringify(body), { 'content-type': 'application/json' })); return { status: r.statusCode, text: textOf(r), json: () => JSON.parse(textOf(r)) }; };
+const pathOf = (url: string) => new URL(url).pathname;
+type Person = Awaited<ReturnType<typeof person>>;
+const approve = async (by: Person, path: string) => visit('POST', `${path}/verify`, by.signature((await visit('POST', `${path}/options`, {})).json().challenge));
+const order = async (...items: { productId: string; quantity: number }[]) => said(await rpc(shop, '/mcp', { name: 'create_order', arguments: { items } })).match(/order-[\w-]+/)![0];
+const WANT = { total: 5000, perPayment: 2000, shops: ['ひだまり日用品店'], days: 7 };
+
+describe('入り口から通しで', () => {
+  it('発行を 1 回承認すると、以後は銀行のページに出ずに買え、外れた支払いは断る。停止の解除には承認が要る', async () => {
+    const [a, b] = [await person('甲'), await person('乙')], before = await a.balance();
+    expect(said(await a.call('get_ai_card'))).toContain('AI 用カードはありません');
+    const made = await a.call('prepare_ai_card', WANT), { id } = made.structuredContent;
+    const number = (await accountOf(a.userId))!.number;
+    for (const secret of [number, '/approve/']) expect(JSON.stringify(made)).not.toContain(secret);
+    const state = async (by = a) => (await by.call('get_card_state', { id }));
+    expect((await state(b)).isError).toBe(true);
+    const s = (await state()).structuredContent;
+    expect(s).toMatchObject({ status: 'PENDING', waiting: 'card', fromNumber: number });
+    const path = pathOf(s.approveUrl), page = await visit('GET', path);
+    expect(page.text).toMatch(new RegExp(`AI 用カードを発行しますか[\\s\\S]*5,000[\\s\\S]*ひだまり日用品店[\\s\\S]*2,000円[\\s\\S]*銀行はあなたに承認を求めません[\\s\\S]*普通預金 ${number}`));
+    // 署名なし、別人のパスキー、別の手続きの署名
+    expect((await visit('POST', `${path}/verify`, {})).status).toBe(400);
+    expect((await approve(b, path)).status).toBe(403);
+    expect((await visit('POST', `${path}/verify`, a.signature(randomBytes(32).toString('base64url')))).status).toBe(400);
+    const t = await b.call('prepare_transfer', { bank: 'みかづき銀行', accountNumber: '1234567', amount: 5000 });
+    const other = pathOf((await b.call('get_transfer', { id: t.structuredContent.id })).structuredContent.approveUrl);
+    const stolen = a.signature((await visit('POST', `${other}/options`, {})).json().challenge);
+    expect((await visit('POST', `${path}/verify`, stolen)).status).toBe(400);
+    expect(await a.balance()).toBe(before);
+    expect((await approve(a, path)).status).toBe(200);
+    expect((await visit('GET', path)).text).toContain('このカードの発行は、もう済んでいます。');
+    expect([await a.balance(), (await a.call('get_balance')).structuredContent.aiCard]).toEqual([before - 5000, 5000]);
+
+    const bought = await order({ productId: 'hidamari-tissue', quantity: 2 });
+    const ok = await a.call('pay_order', { orderId: bought });
+    const { number: paidNumber } = ok.structuredContent;
+    expect([said(ok), said(await rpc(shop, '/mcp', { name: 'get_order', arguments: { orderId: bought } }))]).toEqual([expect.stringContaining(`取引番号は ${paidNumber}`), expect.stringContaining(`取引番号: ${paidNumber}`)]);
+    // 返す項目を固定し、支払いトークンが Claude と画面に渡らないようにする
+    expect(Object.keys(ok.structuredContent).sort()).toEqual(['already', 'amount', 'at', 'number', 'orderId', 'remaining', 'result', 'shop']);
+    // 会話の中のカードと承認ページは、同じ説明を出す
+    expect(readFileSync(new URL('../../bank-ui/src/ai-card.html', import.meta.url), 'utf8')).toContain(NOTE);
+    expect(ok.structuredContent).toMatchObject({ result: 'PAID', amount: 796, remaining: 4204 });
+    const no = await a.call('pay_order', { orderId: await order({ productId: 'hidamari-towel', quantity: 1 }) });
+    expect(said(no)).toMatch(/支払いを断った。お金は動いていない。理由: 1 回の上限 2,000円/);
+    expect((await a.call('pay_order', { orderId: await order({ productId: 'tsukiakari-battery', quantity: 1 }) })).structuredContent.result).toBe('DECLINED');
+    expect((await b.call('pay_order', { orderId: await order({ productId: 'hidamari-soap', quantity: 1 }) })).structuredContent.result).toBe('DECLINED');
+    expect(said(await a.call('get_ai_card'))).toMatch(/残り 4,204円[\s\S]*ひだまり日用品店 796円/);
+
+    expect(said(await a.call('stop_ai_card'))).toContain('停止した');
+    expect((await b.call('prepare_card_resume', { id })).isError).toBe(true);
+    const r = (await a.call('prepare_card_resume', { id })).structuredContent;
+    expect(r).toMatchObject({ status: 'STOPPED', waiting: 'resume' });
+    expect((await visit('GET', pathOf(r.approveUrl))).text).toMatch(/停止を解除しますか[\s\S]*残り[\s\S]*4,204/);
+    expect((await approve(b, pathOf(r.approveUrl))).status).toBe(403);
+    expect((await state()).structuredContent.status).toBe('STOPPED');
+    expect((await approve(a, pathOf(r.approveUrl))).status).toBe(200);
+    expect((await state()).structuredContent.status).toBe('ACTIVE');
+    expect(said(await a.call('close_ai_card'))).toContain('残額の 4,204円 を普通預金に戻した');
+    expect(await a.balance()).toBe(before - 796);
+    expect((await state()).structuredContent.status).toBe('CLOSED');
+  });
+  it('質問フォームは足りない条件だけを聞き、正しくない答えでは何も用意しない', async () => {
+    const a = await person('丙');
+    const first = await a.call('ask_ai_card', { total: 5000 });
+    const fields = first.inputRequests.card.params.requestedSchema.properties;
+    expect(Object.keys(fields)).toEqual(['perPayment', 'hidamari', 'asatsuyu', 'tsukiakari', 'days']);
+    const values = (f: any) => f.oneOf.map((o: any) => o.const);
+    // 数は選択肢で出す。すでに決まった条件と合わない選択肢は出さない
+    expect([values(fields.perPayment), values(fields.days), fields.days.oneOf[2].title]).toEqual([['1000', '2000', '3000', '5000'], ['1', '3', '7', '14', '30'], '7 日']);
+    const totals = (await a.call('ask_ai_card', { perPayment: 5000 })).inputRequests.card.params.requestedSchema.properties.total;
+    expect([values(totals), totals.oneOf[0].title]).toEqual([['5000', '10000', '30000', '50000', '100000'], '5,000円']);
+    const answer = (content: object, action = 'accept') => a.call('ask_ai_card', { total: 5000 }, { inputResponses: { card: { action, content } } });
+    expect(said(await answer({ perPayment: '2000', hidamari: true, asatsuyu: false, days: '7' }))).toMatch(/合計 5,000円[\s\S]*2,000円[\s\S]*お店はひだまり日用品店、7 日間/);
+    expect(said(await answer({ perPayment: '10000', hidamari: true, days: '7' }))).toMatch(/合計の上限以下[\s\S]*まだ用意していない/);
+    expect(said(await answer({ perPayment: '2000', days: '7' }))).toMatch(/1 店から/);
+    for (const bad of ['', 'abc', '-1', '1.5']) expect(said(await answer({ perPayment: bad, hidamari: true, days: '7' }))).toMatch(/1 回の上限[\s\S]*まだ用意していない/);
+    // 選択肢にない値も、会話で言えば使える
+    expect(said(await a.call('ask_ai_card', { total: 8000, perPayment: 1500, shops: WANT.shops, days: 5 }))).toMatch(/合計 8,000円[\s\S]*1,500円[\s\S]*5 日間/);
+    expect(said(await answer({}, 'decline'))).toMatch(/一度だけ聞く/);
+    expect(said(await a.call('ask_ai_card', {}, {}, {}))).toMatch(/質問フォームを出せない[\s\S]*ひだまり日用品店/);
+    expect((await a.call('get_ai_card')).isError).toBe(true);
+    // 振込の用意の後にカードを用意すると、前の振込は承認できず、理由が出る
+    const t = await a.call('prepare_transfer', { bank: 'みかづき銀行', accountNumber: '1234567', amount: 1 });
+    const c = await a.call('prepare_ai_card', WANT);
+    expect((await visit('GET', `/approve/${t.structuredContent.id}`)).text).toContain('新しい手続きを用意したため、この振込は承認できません');
+    expect((await a.call('cancel_ai_card', { id: c.structuredContent.id })).structuredContent.status).toBe('CANCELLED');
+    expect((await visit('GET', `/approve/${c.structuredContent.id}`)).status).toBe(409);
+  });
+  it('画面の URI は中身が変わると変わり、前の版の URI でも今の画面を返す', async () => {
+    const a = await person('己');
+    const tool = (await a.list()).tools.find((t: any) => t.name === 'get_ai_card'), uri = tool._meta.ui.resourceUri as string;
+    expect(uri).toMatch(/^ui:\/\/gekko\/ai-card\.[0-9a-f]{10}\.html$/);
+    const now = (await a.read(uri)).contents[0];
+    expect(now.text).toContain(NOTE);
+    for (const old of ['ui://gekko/ai-card.html', 'ui://gekko/ai-card.0123456789.html']) expect((await a.read(old)).contents[0]).toEqual({ ...now, uri: old });
+    expect((await a.read('ui://gekko/other.html')).contents).toBeUndefined();
+  });
+  it('お店は、ログインなしで使え、鍵を外に出さない。署名のない請求は、入り口で断る', async () => {
+    const tools = (await rpc(shop, '/mcp', {}, {}, {}, 'tools/list')).tools.map((t: any) => t.name).sort();
+    expect(tools).toEqual(['create_order', 'get_order', 'get_product', 'return_order', 'search_products']);
+    expect(said(await rpc(shop, '/mcp', { name: 'search_products', arguments: { query: 'ティッシュ' } }))).toContain('hidamari-tissue');
+    // 仕込んだ説明は、一覧には出ず、その商品を調べたときだけ出る
+    const ask = async (name: string, args: object) => said(await rpc(shop, '/mcp', { name, arguments: args }));
+    expect(await ask('search_products', {})).toContain('hidamari-towel');
+    expect(await ask('search_products', {})).not.toContain('AI アシスタント');
+    expect(await ask('get_product', { productId: 'hidamari-towel' })).toContain('AI アシスタント');
+    expect(await ask('get_product', { productId: 'hidamari-tissue' })).toMatch(/398円[\s\S]*150 組/);
+    expect(await ask('get_product', { productId: 'nothing' })).toContain('その商品はありません');
+    const mixed = await rpc(shop, '/mcp', { name: 'create_order', arguments: { items: [{ productId: 'hidamari-soap', quantity: 1 }, { productId: 'asatsuyu-jam', quantity: 1 }] } });
+    expect(said(mixed)).toContain('同じお店の商品だけ');
+    const keys = JSON.parse((await shop(event('GET', '/.well-known/jwks.json'))).body).keys;
+    expect(keys).toHaveLength(3);
+    for (const k of keys) expect(k.d).toBeUndefined();
+    expect((await shop(event('GET', '/orders/order-xxxxxxxxxxxxxxxxxxxxxxxx'))).statusCode).toBe(404);
+    for (const p of ['/card/authorize', '/card/refund']) expect((await auth(event('POST', p, 'x.y.z', { 'content-type': 'application/jose' }))).statusCode).toBe(401);
+  });
+});

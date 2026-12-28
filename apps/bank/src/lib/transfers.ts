@@ -1,25 +1,24 @@
 /**
  * 振込。用意しただけではお金は動かず、持ち主のパスキーの署名を検証したときだけ動く。
- * 作った振込の中身は書き換えない。直すときは作り直す。承認できるのは、その人が最後に用意した 1 件だけ
+ * 作った振込の中身は書き換えない。直すときは作り直す。承認できるのは、その人が最後に用意した 1 件だけ（latest.ts）
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { LedgerError, customer, nowJst } from '@gekko/core';
 import { StateChangedError, accountByNumber, accountOf, balanceOf, linesOf, post, type Account } from './bank.ts';
 import { db, env, now } from './db.ts';
+import { APPROVAL_TTL, latestCheck, latestPut, pendingStatus, type ApprovalStatus } from './latest.ts';
 
 export const OWN_BANK = 'ゲッコー銀行';
 /** 1 つ目以外は、すべて架空の銀行 */
 export const BANKS = [OWN_BANK, 'みかづき銀行', 'こもれび銀行', 'よあけ信用金庫'] as const;
 export type Bank = (typeof BANKS)[number];
 export const MAX_AMOUNT = 1_000_000;
-const TTL = 5 * 60;
 /** 質問フォームで入力された相手を、覚えておく時間 */
 const ENTERED_TTL = 15 * 60;
 
 export interface Payee { payeeId: string; bank: Bank; number: string; name: string }
-/** SUPERSEDED は、新しい振込を用意したために使えなくなったもの */
-export type TransferStatus = 'PENDING' | 'DONE' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSEDED';
+export type TransferStatus = ApprovalStatus;
 export interface Transfer {
   id: string; userId: string; accountId: string; fromLast4: string; fromName: string;
   /** 振込元の口座番号の全桁。2026-12-28 より前に作った振込にはない */
@@ -34,7 +33,6 @@ export class TransferError extends Error { constructor(message: string) { super(
 
 const T = () => env('BANK_TABLE');
 const key = (id: string) => ({ pk: `TRANSFER#${id}`, sk: 'META' });
-const latestKey = (userId: string) => ({ pk: `USER#${userId}`, sk: 'LATEST_TRANSFER' });
 const payeeKey = (userId: string, bank: Bank, number: string) => ({ pk: `USER#${userId}`, sk: `PAYEE#${bank}#${number}` });
 const enteredKey = (userId: string, payeeId: string) => ({ pk: `USER#${userId}`, sk: `ENTERED#${payeeId}` });
 const hash = (...xs: unknown[]) => createHash('sha256').update(JSON.stringify(xs)).digest();
@@ -92,7 +90,7 @@ async function enteredPayee(userId: string, payeeId: string): Promise<Payee | un
 
 export type Destination = { payeeId: string } | { bank: Bank; number: string };
 
-/** 振込を用意する。前に用意した承認待ちの振込は、この時点で使えなくなる */
+/** 振込を用意する。前に用意した承認待ちの手続きは、この時点で使えなくなる */
 export async function prepareTransfer(userId: string, to: Destination, amount: number): Promise<{ transfer: Transfer; balance: number }> {
   const a = await accountOf(userId);
   if (!a) throw new TransferError('口座がまだありません。');
@@ -106,11 +104,11 @@ export async function prepareTransfer(userId: string, to: Destination, amount: n
     id: randomBytes(24).toString('base64url'), userId, accountId: a.accountId, fromLast4: a.number.slice(-4), fromNumber: a.number, fromName: a.person.name,
     bank: payee.bank, number: payee.number, name: payee.name, amount,
     first: !known.some((p) => p.payeeId === payee.payeeId),
-    nonce: randomBytes(32).toString('base64url'), expiresAt: now() + TTL, status: 'PENDING',
+    nonce: randomBytes(32).toString('base64url'), expiresAt: now() + APPROVAL_TTL, status: 'PENDING',
   };
   await db.send(new TransactWriteCommand({ TransactItems: [
     { Put: { TableName: T(), Item: { ...key(transfer.id), ...transfer }, ConditionExpression: 'attribute_not_exists(pk)' } },
-    { Put: { TableName: T(), Item: { ...latestKey(userId), userId, transferId: transfer.id } } },
+    latestPut(userId, 'transfer', transfer.id),
   ] }));
   return { transfer, balance };
 }
@@ -121,15 +119,7 @@ export async function getTransfer(id: string): Promise<{ transfer: Transfer; sta
   const transfer = r.Item as Transfer | undefined;
   if (!transfer) return undefined;
   if (transfer.status !== 'PENDING') return { transfer, status: transfer.status };
-  const latest = await db.send(new GetCommand({ TableName: T(), Key: latestKey(transfer.userId), ConsistentRead: true }));
-  const status = latest.Item?.transferId !== id ? 'SUPERSEDED' : transfer.expiresAt <= now() ? 'EXPIRED' : 'PENDING';
-  return { transfer, status };
-}
-
-/** その人が最後に用意した振込 */
-export async function latestTransfer(userId: string) {
-  const r = await db.send(new GetCommand({ TableName: T(), Key: latestKey(userId), ConsistentRead: true }));
-  return r.Item ? getTransfer(r.Item.transferId) : undefined;
+  return { transfer, status: await pendingStatus(transfer) };
 }
 
 const phoneKey = (userId: string) => ({ pk: `USER#${userId}`, sk: 'PHONE' });
@@ -187,7 +177,7 @@ export async function executeTransfer(t: Transfer): Promise<TransferStatus> {
         ExpressionAttributeNames: { '#s': 'status', '#num': 'number' },
         ExpressionAttributeValues: { ':d': 'DONE', ':at': at, ':p': 'PENDING', ':n': now(), ':nonce': t.nonce, ':amt': t.amount, ':num': t.number },
       } },
-      { ConditionCheck: { TableName: T(), Key: latestKey(t.userId), ConditionExpression: 'transferId = :id', ExpressionAttributeValues: { ':id': t.id } } },
+      latestCheck(t.userId, t.id),
       { Put: { TableName: T(), Item: { ...payeeKey(t.userId, t.bank, t.number), userId: t.userId, bank: t.bank, number: t.number, name: t.name, lastAt: at } } },
     ]);
   } catch (e) {

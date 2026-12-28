@@ -1,15 +1,16 @@
 import { OCCUPATIONS, PURPOSES } from '../lib/opening.ts';
 import gecko from '../../dist/gecko.svg.txt';
 import theme from '../../dist/theme.css.txt';
+import type { ApproveView } from './views.ts';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 const DEMO = 'ダミー（実在しません）';
 const bar = `<div class="bar"><span>ゲッコー銀行</span><span>${DEMO}</span></div>`;
 const moon = `<div class="moon">${gecko}</div>`;
-/** 夜空に用件を大きく出す見出し。amount があれば、金額を主役にする */
-const sky = (heading: string, amount?: number, id = 'heading') => `<header class="sky${amount === undefined ? '' : ' pay'}">${bar}${moon}<div><h1 tabindex="-1" id="${id}">${esc(heading)}</h1>${
-  amount === undefined ? '' : `<div class="n" id="amount">${amount.toLocaleString('ja-JP')}<small>円</small></div>`}</div></header>`;
+/** 夜空に用件を大きく出す見出し。amount があれば、金額を主役にする。prefix は、何の金額かを添える語 */
+const sky = (heading: string, amount?: number, id = 'heading', prefix = '') => `<header class="sky${amount === undefined ? '' : ' pay'}">${bar}${moon}<div><h1 tabindex="-1" id="${id}">${esc(heading)}</h1>${
+  amount === undefined ? '' : `<div class="n"><span id="prefix">${esc(prefix)}</span><span id="amount">${amount.toLocaleString('ja-JP')}</span><small>円</small></div>`}</div></header>`;
 
 /** スマートフォンアプリの形。後でホーム画面に追加して使うときも、同じ URL と同じ画面を使う */
 const layout = (title: string, header: string, body: string, over = '') => `<!doctype html>
@@ -32,7 +33,7 @@ ${js}</script>`;
 const closeButton = (label: string) => `<button type="button" class="sub" data-close>${label}</button>`;
 
 export const loginPage = (uid: string, clientName: string) => layout('接続', sky(`${clientName} をゲッコー銀行に接続します`), `
-<section><p>接続すると、会話の中で残高や明細を見たり、振込を用意したりできます。お金を動かすときは、毎回あなたのパスキーで承認します。</p>
+<section><p>接続すると、会話の中で残高や明細を見たり、振込や AI 用カードを用意したりできます。振込は毎回、AI 用カードは発行するときに、あなたのパスキーで承認します。</p>
 <p class="fine">技術検証用のダミーです。本物の個人情報は入力しないでください。初めての方は、口座の開設（申告、模擬の本人確認、パスキーの登録）に進んでください。</p>
 <div class="dock">${MSG}<button id="login">パスキーでログインして接続</button>
 <a class="button sub" id="open" href="/interaction/${esc(uid)}/open">口座を開設する</a></div></section>${script(`
@@ -71,30 +72,32 @@ q('#finish').onclick=()=>busy(async()=>{const o=await post(base+'/options');cons
 try{location.href=(await post(base+'/verify',r)).next}catch(e){msg('');throw e}});
 `)}`);
 
-export interface ApproveView { id: string; name: string; bank: string; number: string; fromNumber: string; amount: number; minutes: number }
+const factsHtml = (v: ApproveView) => v.facts.map((f) => `<div class="fact"><span>${esc(f.label)}</span><b>${esc(f.name)}</b>${f.number ? `<div><span>${esc(f.detail ?? '')}</span> <b>${esc(f.number)}</b></div>` : ''}</div>`).join('');
+const rowsHtml = (v: ApproveView) => v.rows.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join('');
 /** 承認の中身。タブで開くページと、「スマホ」の小窓で共通に使う */
-const approval = (t: ApproveView, ok: string, close: string) => ({
-  header: sky('この振込を承認しますか', t.amount),
-  body: `<section><div class="to"><span>振込先</span><b id="to">${esc(t.name)}</b><div><span id="bank">${esc(t.bank)}</span> <b id="number">${esc(t.number)}</b></div></div>
-<dl><dt>振込元</dt><dd id="from">普通預金 ${esc(t.fromNumber)}</dd><dt>手数料</dt><dd>0円</dd><dt id="k">承認の期限</dt><dd id="v">あと約${t.minutes}分</dd></dl>
+const approval = (v: ApproveView, ok: string, close: string) => ({
+  header: sky(v.heading, v.amount, 'heading', v.prefix),
+  body: `<section><div id="facts" class="facts${v.facts.length > 1 ? ' many' : ''}">${factsHtml(v)}</div>
+<p id="limit" class="limit"${v.note ? '' : ' hidden'}>${esc(v.note ?? '')}</p>
+<dl><div id="rows">${rowsHtml(v)}</div><dt id="k">承認の期限</dt><dd id="v">あと約${v.minutes}分</dd></dl>
 <p id="after" hidden></p><div class="dock">${MSG}<button id="ok">${ok}</button>${close}</div></section>`,
 });
 /** パスキーで署名し、済んだら同じ画面を結果に変える */
 const APPROVE_JS = `const q=(s)=>root.querySelector(s);
-const approve=async(id,after,label)=>{const o=await post('/approve/'+id+'/options');const r=await gekko.startAuthentication({optionsJSON:o});const d=await post('/approve/'+id+'/verify',r);
-msg('');q('#heading').textContent=document.title='振り込みました';q('header').classList.add('paid');q('#ok').remove();q('#after').hidden=false;q('#after').textContent=after;q('#k').textContent='日時';q('#v').textContent=d.doneAt;
+const approve=async(id,done,after,label)=>{const o=await post('/approve/'+id+'/options');const r=await gekko.startAuthentication({optionsJSON:o});const d=await post('/approve/'+id+'/verify',r);
+msg('');q('#heading').textContent=document.title=done;q('header').classList.add('paid');q('#ok').remove();q('#after').hidden=false;q('#after').textContent=after;q('#k').textContent='日時';q('#v').textContent=d.doneAt;
 const c=q('.dock button');c.textContent=label;document.querySelectorAll('button').forEach(b=>b.disabled=false);q('#heading').focus()};`;
 
-export const approvePage = (t: ApproveView) => {
-  const a = approval(t, 'パスキーで承認', closeButton('承認せずに閉じる'));
-  return layout('振込の承認', a.header, a.body + script(`${APPROVE_JS}
-q('#ok').onclick=()=>busy(()=>approve('${esc(t.id)}','このタブを閉じて、Claude の会話に戻ってください。会話の中の画面も「振り込みました」に変わります。','このタブを閉じる'));
+export const approvePage = (v: ApproveView) => {
+  const a = approval(v, 'パスキーで承認', closeButton('承認せずに閉じる'));
+  return layout(v.title, a.header, a.body + script(`${APPROVE_JS}
+q('#ok').onclick=()=>busy(()=>approve('${esc(v.id)}','${esc(v.done)}','このタブを閉じて、Claude の会話に戻ってください。${esc(v.after)}','このタブを閉じる'));
 `));
 };
 
 /** 「スマホ」の小窓を開くページ。小窓を開けないブラウザでは、同じ画面をこのタブで開く */
 export const phoneStartPage = () => layout('スマホの画面', sky('会話の横に、スマホの画面を置きます'), `
-<section><p>振込を用意すると、スマホの画面に通知が届き、押すと承認に進めます。最初の 1 回だけ、端末の登録があります。技術検証用に、スマホアプリの動きをパソコンの小窓で再現したものです。</p>
+<section><p>振込や AI 用カードを用意すると、スマホの画面に通知が届き、押すと承認に進めます。最初の 1 回だけ、端末の登録があります。技術検証用に、スマホアプリの動きをパソコンの小窓で再現したものです。</p>
 <p>claude.ai の窓を少し狭めて、横に並べてください。最大化すると、小窓が裏に隠れます。</p>
 <div class="dock">${MSG}<button id="start">スマホの画面を開く</button></div></section>${script(`
 document.querySelector('#start').onclick=()=>{const h=Math.min(820,screen.availHeight-80);
@@ -103,8 +106,8 @@ if(w){w.focus();msg('スマホの画面を開きました。このタブは閉�
 `)}`);
 
 /** 端末の登録。lost は、前に登録したが、いまは使えない端末 */
-export const phoneRegisterPage = (lost: boolean) => layout('端末の登録', sky('この端末を、振込の承認用に登録します'), `
-<section id="r1">${steps('端末の登録', 1, 2)}${lost ? '<p id="lost"><strong>この端末の登録は、使えなくなりました。</strong>別の端末を登録すると、前の端末は使えなくなります。心当たりがないときは、この端末を登録し直してください。</p>' : '<p>最初の 1 回だけ行います。次からは、開くだけで振込の通知を待ちます。</p><p>登録できるのは、1 つの口座に 1 台です。登録しただけでは、お金は動きません。振込のたびに、パスキーで承認します。</p>'}
+export const phoneRegisterPage = (lost: boolean) => layout('端末の登録', sky('この端末を、承認用に登録します'), `
+<section id="r1">${steps('端末の登録', 1, 2)}${lost ? '<p id="lost"><strong>この端末の登録は、使えなくなりました。</strong>別の端末を登録すると、前の端末は使えなくなります。心当たりがないときは、この端末を登録し直してください。</p>' : '<p>最初の 1 回だけ行います。次からは、開くだけで承認の通知を待ちます。</p><p>登録できるのは、1 つの口座に 1 台です。登録しただけでは、お金は動きません。承認のたびに、パスキーを使います。</p>'}
 <div class="dock">${MSG}<button id="register">この端末の登録を始める</button></div></section>
 <section id="r2" hidden>${steps('端末の登録', 2, 2)}<p><strong>まだ登録は終わっていません。</strong>下のボタンを押すと終わります。</p>
 <p>実際の銀行では、ここで顔を撮影し、本人確認書類の IC チップを読み取ります。このダミー銀行では、撮影も読み取りもしません。</p>
@@ -123,16 +126,16 @@ export const TICK_JS = 'let t;onmessage=(e)=>{clearTimeout(t);t=setTimeout(()=>p
 
 /** 待ち受けの画面。通知は用件だけを出し、押すと承認の画面が開く。自動では開かない */
 export const phonePage = () => {
-  const a = approval({ id: '', name: '', bank: '', number: '', fromNumber: '', amount: 0, minutes: 0 }, '承認する', '<button type="button" class="sub" id="later">承認せずに閉じる</button>');
-  return layout('スマホ', sky('振込の通知を待っています', undefined, 'waiting'), `
-<section id="standby"><p>Claude の会話で振込を用意すると、ここに通知が届きます。</p><p id="news" role="status"></p><p id="ring" class="fine"></p>
+  const a = approval({ id: '', title: '', heading: '', prefix: '', amount: 0, facts: [], rows: [], minutes: 0, done: '', after: '' }, '承認する', '<button type="button" class="sub" id="later">承認せずに閉じる</button>');
+  return layout('スマホ', sky('承認の通知を待っています', undefined, 'waiting'), `
+<section id="standby"><p>Claude の会話で振込や AI 用カードを用意すると、ここに通知が届きます。</p><p id="news" role="status"></p><p id="ring" class="fine"></p>
 <div class="dock"><button type="button" id="allow" hidden>パソコンの通知を許可する</button></div></section>`,
-  `<button type="button" id="notice" hidden><b>ゲッコー銀行</b><span>振込の承認をお願いします</span></button><div id="sheet" role="dialog" aria-labelledby="heading" hidden></div>
+  `<button type="button" id="notice" hidden><b>ゲッコー銀行</b><span>承認をお願いします</span></button><div id="sheet" role="dialog" aria-labelledby="heading" hidden></div>
 <template id="approval">${a.header}<main>${a.body}</main></template>${script(`${APPROVE_JS}
 const $=(s)=>document.querySelector(s),sheet=$('#sheet'),notice=$('#notice'),behind=[$('.app>header'),$('.app>main')];
 const CALL='通知が届いています。押すと、内容を確かめて承認できます。';
-const WHY={CANCELLED:'会話で取り消されました。お金は動いていません。',EXPIRED:'承認の期限が切れました。お金は動いていません。',FAILED:'振り込めませんでした。お金は動いていません。',DONE:'ほかの画面で承認され、振り込みました。'};
-// now は承認待ちの振込。paid は、済んだ結果を見せている間
+const WHY={CANCELLED:'会話で取り消されました。お金は動いていません。',EXPIRED:'承認の期限が切れました。お金は動いていません。',FAILED:'実行できませんでした。お金は動いていません。',DONE:'ほかの画面で承認されました。'};
+// now は承認待ちの手続き。paid は、済んだ結果を見せている間
 let now,done,open=false,paid=false,working=false,beat=0,failed=0,toast;
 const title=(t)=>{document.title=t+' - ゲッコー銀行（ダミー）'},news=(t)=>{$('#news').textContent=t};
 // 小窓が裏に隠れていても気づけるように、パソコンの通知も出す
@@ -142,19 +145,22 @@ const allowed=()=>globalThis.Notification?.permission??'denied';
 const ring=()=>{const p=allowed();$('#allow').hidden=p!=='default';if($('#ring').textContent!==RING[p])$('#ring').textContent=RING[p]};
 const ask=()=>globalThis.Notification?.requestPermission().then(ring,()=>{});
 const hush=()=>{toast?.close();toast=undefined};
-const call=()=>{hush();if(allowed()!=='granted'||document.hasFocus())return;try{toast=new Notification('ゲッコー銀行（ダミー）',{body:'振込の承認をお願いします',tag:'gekko-transfer',renotify:true,requireInteraction:true,icon:'/assets/logo.svg'});toast.onclick=()=>{window.focus();up()}}catch{}};
+const call=()=>{hush();if(allowed()!=='granted'||document.hasFocus())return;try{toast=new Notification('ゲッコー銀行（ダミー）',{body:'承認をお願いします',tag:'gekko-approval',renotify:true,requireInteraction:true,icon:'/assets/logo.svg'});toast.onclick=()=>{window.focus();up()}}catch{}};
 addEventListener('pagehide',hush);
 $('#allow').onclick=ask;ring();
 if(location.hash==='#registered'){news('この端末を登録しました。');history.replaceState(null,'',location.pathname);if(allowed()==='default')ask()}
+const make=(tag,text,...inner)=>{const e=document.createElement(tag);e.append(text??'',...inner);return e};
 const down=(why)=>{const had=open;open=paid=false;root=document;sheet.classList.remove('up');sheet.hidden=true;behind.forEach(e=>e.inert=false);news(why??'');title('スマホ');if(had)$('#waiting').focus()};
 const up=()=>{hush();if(!now||open&&!paid)return;const t=now;open=true;paid=false;notice.hidden=true;sheet.replaceChildren($('#approval').content.cloneNode(true));root=sheet;sheet.scrollTop=0;
-q('#amount').firstChild.data=t.amount.toLocaleString('ja-JP');q('#to').textContent=t.name;q('#bank').textContent=t.bank;q('#number').textContent=t.number;q('#from').textContent='普通預金 '+t.fromNumber;q('#v').textContent='あと約'+t.minutes+'分';
-q('#ok').onclick=()=>{working=true;busy(async()=>{await approve(t.id,'会話の中の画面も「振り込みました」に変わります。','閉じる');paid=true;done=t.id;now=undefined}).finally(()=>{working=false})};
+q('#heading').textContent=t.heading;q('#prefix').textContent=t.prefix;q('#amount').textContent=t.amount.toLocaleString('ja-JP');
+q('#facts').classList.toggle('many',t.facts.length>1);q('#facts').replaceChildren(...t.facts.map(f=>{const d=make('div','',make('span',f.label),make('b',f.name));d.className='fact';if(f.number)d.append(make('div','',make('span',f.detail),' ',make('b',f.number)));return d}));
+q('#limit').hidden=!t.note;q('#limit').textContent=t.note??'';q('#rows').replaceChildren(...t.rows.flatMap(([k,v])=>[make('dt',k),make('dd',v)]));q('#v').textContent='あと約'+t.minutes+'分';
+q('#ok').onclick=()=>{working=true;busy(async()=>{await approve(t.id,t.done,t.after,'閉じる');paid=true;done=t.id;now=undefined}).finally(()=>{working=false})};
 q('#later').onclick=()=>{down(now?CALL:'');notice.hidden=!now};
-behind.forEach(e=>e.inert=true);sheet.hidden=false;sheet.offsetHeight;sheet.classList.add('up');title('振込の承認');q('#heading').focus()};
+behind.forEach(e=>e.inert=true);sheet.hidden=false;sheet.offsetHeight;sheet.classList.add('up');title(t.title);q('#heading').focus()};
 notice.onclick=up;
 // 済んだ結果を見ている間に次が来たら、結果は残して通知だけを重ねる
-const arrive=(t)=>{const old=open&&!paid;now=t;if(!paid)down((old?'会話で振込が作り直され、前の内容は承認できなくなりました。':'')+CALL);notice.hidden=false;call()};
+const arrive=(t)=>{const old=open&&!paid;now=t;if(!paid)down((old?'会話で新しい手続きが用意され、前の内容は承認できなくなりました。':'')+CALL);notice.hidden=false;call()};
 // 裏に隠れていて、パソコンの通知も出せない間は止める。届かないのに、会話のカードが「通知しました」と出すのを防ぐ
 const clock=new Worker('/assets/tick.js'),later=(ms)=>clock.postMessage(ms);
 const poll=async()=>{ring();if(document.hidden&&allowed()!=='granted')return;
@@ -162,7 +168,7 @@ try{const r=await fetch('/phone/next',{method:'POST',headers:{'content-type':'ap
 // 別の端末が登録された。承認の途中と結果の表示中は、終わるまで待つ
 if(r.status===401){if(!working&&!paid)return location.reload()}
 else{if(!r.ok)throw new Error();if(Date.now()-beat>=15000)beat=Date.now();if(failed>=3)news(now?CALL:'');failed=0;const n=await r.json();
-if(!working){if(n.transfer&&n.id!==done){if(n.id!==now?.id)arrive(n.transfer);else{now=n.transfer;if(open&&!paid)q('#v').textContent='あと約'+now.minutes+'分'}}else if(now){now=undefined;hush();notice.hidden=true;if(!paid)down(WHY[n.status])}}}
+if(!working){if(n.view&&n.id!==done){if(n.id!==now?.id)arrive(n.view);else{now=n.view;if(open&&!paid)q('#v').textContent='あと約'+now.minutes+'分'}}else if(now){now=undefined;hush();notice.hidden=true;if(!paid)down(WHY[n.status])}}}
 }catch{if(++failed===3)news('銀行につながりません。もう一度試しています。')}
 later(failed||document.hidden?5000:2000)};
 clock.onmessage=poll;

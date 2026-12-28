@@ -1,0 +1,27 @@
+{
+  "kind": "sequence",
+  "title": "AI 用カードの支払いの順番（シーケンス図）",
+  "desc": "Claude が銀行へ渡すのは注文番号だけ。支払いトークンは銀行からマーケットへ直接渡り、引き落としは、マーケットの請求を受けた銀行が 2 回目の判定と同時に行う。",
+  "participants": [
+    { "id": "u", "name": "利用者" },
+    { "id": "c", "name": "Claude", "sub": "買い物の代理" },
+    { "id": "b", "name": "ゲッコー銀行", "sub": "カードの発行元", "cls": "k1" },
+    { "id": "m", "name": "こかげマーケット", "sub": "お店と決済会社", "cls": "k2" }
+  ],
+  "items": [
+    { "from": "u", "to": "c", "label": "1. 買い物を頼む" },
+    { "from": "c", "to": "m", "label": "2. 注文を作る" },
+    { "from": "m", "to": "c", "label": "注文番号", "type": "return" },
+    { "from": "c", "to": "b", "label": "3. 支払いを依頼（注文番号だけ）" },
+    { "from": "b", "to": "m", "label": "4. 注文を照会" },
+    { "from": "m", "to": "b", "label": "署名付きの店・金額", "type": "return" },
+    { "from": "b", "to": "b", "label": "5. 判定、トークン発行", "type": "self" },
+    { "from": "b", "to": "m", "label": "6. 支払いトークンを渡す" },
+    { "from": "m", "to": "b", "label": "7. 署名を付けて請求" },
+    { "from": "b", "to": "b", "label": "8. 再判定、引き落とし", "type": "self" },
+    { "from": "b", "to": "m", "label": "9. 承認と取引番号", "type": "return" },
+    { "from": "m", "to": "m", "label": "10. 支払い済みにする", "type": "self" },
+    { "from": "b", "to": "c", "label": "11. 結果と両方の番号", "type": "return" },
+    { "from": "c", "to": "u", "label": "利用のお知らせ", "type": "return" }
+  ]
+}

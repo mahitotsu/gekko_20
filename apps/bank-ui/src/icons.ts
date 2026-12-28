@@ -12,6 +12,7 @@ const P: Record<string, string> = {
   医療: '<path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/>',
   現金: '<rect x="2" y="6" width="20" height="12"/><circle cx="12" cy="12" r="3"/><path d="M5.500 12h.01M18.500 12h.01"/>',
   振込: '<path d="M3 8h17M16 4l4 4-4 4M21 16H4M8 12l-4 4 4 4"/>',
+  振替: '<rect x="3" y="4" width="18" height="7"/><rect x="12" y="15" width="9" height="6"/><path d="M6 11v7h6M9 15.500l3 2.500-3 2.500"/>',
   その他: '<circle cx="12" cy="12" r="9"/><path d="M8 12h.01M12 12h.01M16 12h.01"/>',
 };
 /** 中身はこのファイルの固定の図だけで、外から来た文字は入らない */
