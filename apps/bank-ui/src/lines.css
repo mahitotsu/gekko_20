@@ -1,0 +1,12 @@
+/* 明細。明細のカードと、残高のカードを大きく開いたときの両方で使う */
+.total{margin-top:.5rem}.total+.big{margin-top:0}
+.band{display:flex;gap:2px;height:16px;margin-top:.75rem}.band i{min-width:3px}
+.keys{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin:.5rem 0 0;padding:0;list-style:none;font-size:.75rem}.keys i{display:inline-block;width:10px;height:10px;margin-right:6px}.keys .num{display:block;color:var(--soft)}
+#lines h2{margin:1rem 0 .25rem;font-size:.75rem;font-weight:600;color:var(--soft)}#lines ul{list-style:none;margin:0;padding:0}#lines{margin-top:1rem}
+#lines li{display:grid;grid-template-columns:36px minmax(0,1fr) auto;align-items:center;gap:0 .75rem;padding:.4rem 0;border-top:1px solid var(--rule)}#lines .t{overflow-wrap:anywhere}#lines .t span{display:block}#lines .a{font-weight:600;text-align:right}#lines .a span{display:block;font-weight:400}
+.pick{display:flex;margin-top:.75rem}.pick button{flex:1 1 0;padding:.4rem .25rem;border-color:var(--soft);border-radius:0;background:transparent;color:var(--ink);font-weight:400}
+.pick button+button{margin-left:-1px}.pick button:first-child{border-radius:var(--r) 0 0 var(--r)}.pick button:last-child{border-radius:0 var(--r) var(--r) 0}.pick button:only-child{border-radius:var(--r)}
+.pick button[aria-pressed=true]{position:relative;border:2px solid var(--ink);font-weight:700}.pick button:focus-visible{position:relative;z-index:1}
+#switches{margin-bottom:1rem}
+/* 大きな画面。会話の入力欄が下に重なっても、最後の行まで読めるようにする */
+body.full{max-width:48rem;margin:0 auto;padding-bottom:calc(6rem + var(--safe,0px))}

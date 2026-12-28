@@ -5,7 +5,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { LedgerError, customer, nowJst } from '@gekko/core';
-import { StateChangedError, accountByNumber, accountOf, balanceOf, linesOf, post } from './bank.ts';
+import { StateChangedError, accountByNumber, accountOf, balanceOf, linesOf, post, type Account } from './bank.ts';
 import { db, env, now } from './db.ts';
 
 export const OWN_BANK = 'ゲッコー銀行';
@@ -14,13 +14,19 @@ export const BANKS = [OWN_BANK, 'みかづき銀行', 'こもれび銀行', 'よ
 export type Bank = (typeof BANKS)[number];
 export const MAX_AMOUNT = 1_000_000;
 const TTL = 5 * 60;
+/** 質問フォームで入力された相手を、覚えておく時間 */
+const ENTERED_TTL = 15 * 60;
 
 export interface Payee { payeeId: string; bank: Bank; number: string; name: string }
 /** SUPERSEDED は、新しい振込を用意したために使えなくなったもの */
 export type TransferStatus = 'PENDING' | 'DONE' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSEDED';
 export interface Transfer {
   id: string; userId: string; accountId: string; fromLast4: string; fromName: string;
+  /** 振込元の口座番号の全桁。2026-12-28 より前に作った振込にはない */
+  fromNumber?: string;
   bank: Bank; number: string; name: string; amount: number;
+  /** 候補にない、初めての相手 */
+  first: boolean;
   nonce: string; expiresAt: number; status: 'PENDING' | 'DONE' | 'CANCELLED' | 'FAILED'; doneAt?: string;
 }
 /** 利用者にそのまま見せてよい、断りの理由 */
@@ -30,6 +36,7 @@ const T = () => env('BANK_TABLE');
 const key = (id: string) => ({ pk: `TRANSFER#${id}`, sk: 'META' });
 const latestKey = (userId: string) => ({ pk: `USER#${userId}`, sk: 'LATEST_TRANSFER' });
 const payeeKey = (userId: string, bank: Bank, number: string) => ({ pk: `USER#${userId}`, sk: `PAYEE#${bank}#${number}` });
+const enteredKey = (userId: string, payeeId: string) => ({ pk: `USER#${userId}`, sk: `ENTERED#${payeeId}` });
 const hash = (...xs: unknown[]) => createHash('sha256').update(JSON.stringify(xs)).digest();
 /** 口座番号の代わりに Claude に渡す目印。利用者ごとに違い、番号は割り出せない */
 const payeeIdOf = (userId: string, bank: Bank, number: string) => `payee-${hash(userId, bank, number).toString('hex').slice(0, 16)}`;
@@ -60,6 +67,29 @@ export async function payeesOf(userId: string): Promise<Payee[]> {
   return [...past, ...rest].map(({ bank, number, name }) => ({ payeeId: payeeIdOf(userId, bank, number), bank, number, name }));
 }
 
+/** 銀行名と番号から相手を調べる。振り込めない相手は、理由を付けて断る */
+async function lookUp(a: Account, bank: Bank, number: string): Promise<Payee> {
+  if (!BANKS.includes(bank)) throw new TransferError(`振り込める銀行は、${BANKS.join('、')}です。`);
+  if (!/^\d{7}$/.test(number)) throw new TransferError('口座番号は、7 桁の数字で指定してください。');
+  if (bank === OWN_BANK && number === a.number) throw new TransferError('ご自分の口座には振り込めません。');
+  const name = await nameOf(bank, number);
+  if (!name) throw new TransferError('その番号の口座は、ゲッコー銀行にありません。番号を確かめてください。');
+  return { payeeId: payeeIdOf(a.userId, bank, number), bank, number, name };
+}
+
+/** 質問フォームで入力された相手を、しばらく覚える。Claude には目印だけを渡し、口座番号の全桁を渡さずに済ませる */
+export async function rememberPayee(userId: string, bank: Bank, number: string): Promise<Payee> {
+  const a = await accountOf(userId);
+  if (!a) throw new TransferError('口座がまだありません。');
+  const p = await lookUp(a, bank, number);
+  await db.send(new PutCommand({ TableName: T(), Item: { ...enteredKey(userId, p.payeeId), userId, ...p, ttl: now() + ENTERED_TTL } }));
+  return p;
+}
+async function enteredPayee(userId: string, payeeId: string): Promise<Payee | undefined> {
+  const r = await db.send(new GetCommand({ TableName: T(), Key: enteredKey(userId, payeeId), ConsistentRead: true }));
+  return r.Item && r.Item.ttl > now() ? { payeeId, bank: r.Item.bank, number: r.Item.number, name: r.Item.name } : undefined;
+}
+
 export type Destination = { payeeId: string } | { bank: Bank; number: string };
 
 /** 振込を用意する。前に用意した承認待ちの振込は、この時点で使えなくなる */
@@ -67,23 +97,15 @@ export async function prepareTransfer(userId: string, to: Destination, amount: n
   const a = await accountOf(userId);
   if (!a) throw new TransferError('口座がまだありません。');
   if (!Number.isSafeInteger(amount) || amount < 1 || amount > MAX_AMOUNT) throw new TransferError('振込の金額は、1 円から 100 万円までです。');
-  let payee: { bank: Bank; number: string; name: string } | undefined;
-  if ('payeeId' in to) {
-    payee = (await payeesOf(userId)).find((p) => p.payeeId === to.payeeId);
-    if (!payee) throw new TransferError('その振込先は候補にありません。銀行名と 7 桁の口座番号を指定してください。');
-  } else {
-    if (!BANKS.includes(to.bank)) throw new TransferError(`振り込める銀行は、${BANKS.join('、')}です。`);
-    if (!/^\d{7}$/.test(to.number)) throw new TransferError('口座番号は、7 桁の数字で指定してください。');
-    const name = await nameOf(to.bank, to.number);
-    if (!name) throw new TransferError('その番号の口座は、ゲッコー銀行にありません。番号を確かめてください。');
-    payee = { ...to, name };
-  }
-  if (payee.bank === OWN_BANK && payee.number === a.number) throw new TransferError('ご自分の口座には振り込めません。');
+  const known = await payeesOf(userId);
+  const payee = 'payeeId' in to ? known.find((p) => p.payeeId === to.payeeId) ?? await enteredPayee(userId, to.payeeId) : await lookUp(a, to.bank, to.number);
+  if (!payee) throw new TransferError('その振込先は候補にありません。銀行名と 7 桁の口座番号を指定してください。');
   const balance = await balanceOf(a.accountId);
   if (balance < amount) throw new TransferError(`残高が足りません。今の残高は ${balance.toLocaleString('ja-JP')}円です。`);
   const transfer: Transfer = {
-    id: randomBytes(24).toString('base64url'), userId, accountId: a.accountId, fromLast4: a.number.slice(-4), fromName: a.person.name,
+    id: randomBytes(24).toString('base64url'), userId, accountId: a.accountId, fromLast4: a.number.slice(-4), fromNumber: a.number, fromName: a.person.name,
     bank: payee.bank, number: payee.number, name: payee.name, amount,
+    first: !known.some((p) => p.payeeId === payee.payeeId),
     nonce: randomBytes(32).toString('base64url'), expiresAt: now() + TTL, status: 'PENDING',
   };
   await db.send(new TransactWriteCommand({ TransactItems: [

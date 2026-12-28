@@ -1,4 +1,5 @@
-import { $, bigMoney, dayLabel, money, sayButton, signed, start } from './host.ts';
+import { $, accountName, bigMoney, canSay, dayLabel, money, say, signed, start } from './host.ts';
+import { canGrow, grow, isFull, linesView } from './lines.ts';
 
 interface Balance {
   last4: string; balance: number; asOf: string; in: number; out: number;
@@ -6,8 +7,10 @@ interface Balance {
 }
 const TOP = 8, BOTTOM = 92;
 
-start<Balance>('gekko-balance', (b, app) => {
-  $('title').textContent = `普通預金 …${b.last4}`;
+let last4 = '';
+const app = start<Balance>('gekko-balance', (b) => {
+  last4 = b.last4;
+  void account.load();
   bigMoney($('balance'), b.balance);
   $('asof').textContent = `${dayLabel(b.asOf)} ${b.asOf.slice(11, 16)} 時点`;
   $('in').textContent = signed(b.in);
@@ -36,6 +39,33 @@ start<Balance>('gekko-balance', (b, app) => {
   new ResizeObserver(place).observe($('chart'));
   $('chart').setAttribute('aria-label', `この1か月の残高の動き。${dayLabel(b.days[0]!.day)}は${money(b.days[0]!.balance)}、最も少ない日で${money(min)}、最も多い日で${money(max)}、今は${money(b.balance)}`);
 
-  sayButton(app, 'transfer', '振り込みたい');
-  sayButton(app, 'lines', '明細を見せて');
-});
+  // 大きく開ける環境では、会話に何も足さずに、このカードのまま明細を見せる
+  const opens = canGrow(app) && !!app.getHostCapabilities()?.serverTools;
+  $('more').hidden = !opens && !canSay(app);
+  $('more').onclick = async () => {
+    if (!opens) return void say(app, '明細を見せて');
+    if (!(await grow(app))) $('error').textContent = '大きな画面を開けませんでした。「明細を見せて」と入力してください。';
+  };
+  turn();
+}, ['inline', 'fullscreen']);
+
+const account = accountName(app, () => heading());
+const view = linesView(app, account.text, () => isFull(app));
+const heading = () => { $('title').textContent = `${account.text(last4)}${isFull(app) ? ' の明細' : ''}`; };
+let wasFull = false;
+/** 大きな表示では明細、会話の中では残高を見せる。開くたびに、明細を読み直す */
+function turn() {
+  const full = isFull(app);
+  $('now').hidden = full;
+  document.body.classList.toggle('full', full);
+  heading();
+  if (!full) $('detail').hidden = true;
+  if (full && !wasFull) {
+    $('detail').hidden = true;
+    $('wait').hidden = false;
+    void view.load().then(() => { $('wait').hidden = true; if (isFull(app) && !$('error').textContent) $('detail').hidden = false; });
+  }
+  if (!full) $('error').textContent = '';
+  wasFull = full;
+}
+app.addEventListener('hostcontextchanged', () => { if (last4 && isFull(app) !== wasFull) turn(); });

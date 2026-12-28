@@ -71,12 +71,12 @@ q('#finish').onclick=()=>busy(async()=>{const o=await post(base+'/options');cons
 try{location.href=(await post(base+'/verify',r)).next}catch(e){msg('');throw e}});
 `)}`);
 
-export interface ApproveView { id: string; name: string; bank: string; last4: string; fromLast4: string; amount: number; minutes: number }
+export interface ApproveView { id: string; name: string; bank: string; number: string; fromNumber: string; amount: number; minutes: number }
 /** 承認の中身。タブで開くページと、「スマホ」の小窓で共通に使う */
 const approval = (t: ApproveView, ok: string, close: string) => ({
   header: sky('この振込を承認しますか', t.amount),
-  body: `<section><dl><dt>振込先</dt><dd><strong id="to">${esc(t.name)}</strong></dd><dt>銀行・口座</dt><dd id="bank">${esc(t.bank)} …${esc(t.last4)}</dd>
-<dt>振込元</dt><dd id="from">普通預金 …${esc(t.fromLast4)}</dd><dt>手数料</dt><dd>0円</dd><dt id="k">承認の期限</dt><dd id="v">あと約${t.minutes}分</dd></dl>
+  body: `<section><div class="to"><span>振込先</span><b id="to">${esc(t.name)}</b><div><span id="bank">${esc(t.bank)}</span> <b id="number">${esc(t.number)}</b></div></div>
+<dl><dt>振込元</dt><dd id="from">普通預金 ${esc(t.fromNumber)}</dd><dt>手数料</dt><dd>0円</dd><dt id="k">承認の期限</dt><dd id="v">あと約${t.minutes}分</dd></dl>
 <p id="after" hidden></p><div class="dock">${MSG}<button id="ok">${ok}</button>${close}</div></section>`,
 });
 /** パスキーで署名し、済んだら同じ画面を結果に変える */
@@ -123,7 +123,7 @@ export const TICK_JS = 'let t;onmessage=(e)=>{clearTimeout(t);t=setTimeout(()=>p
 
 /** 待ち受けの画面。通知は用件だけを出し、押すと承認の画面が開く。自動では開かない */
 export const phonePage = () => {
-  const a = approval({ id: '', name: '', bank: '', last4: '', fromLast4: '', amount: 0, minutes: 0 }, '承認する', '<button type="button" class="sub" id="later">承認せずに閉じる</button>');
+  const a = approval({ id: '', name: '', bank: '', number: '', fromNumber: '', amount: 0, minutes: 0 }, '承認する', '<button type="button" class="sub" id="later">承認せずに閉じる</button>');
   return layout('スマホ', sky('振込の通知を待っています', undefined, 'waiting'), `
 <section id="standby"><p>Claude の会話で振込を用意すると、ここに通知が届きます。</p><p id="news" role="status"></p><p id="ring" class="fine"></p>
 <div class="dock"><button type="button" id="allow" hidden>パソコンの通知を許可する</button></div></section>`,
@@ -148,7 +148,7 @@ $('#allow').onclick=ask;ring();
 if(location.hash==='#registered'){news('この端末を登録しました。');history.replaceState(null,'',location.pathname);if(allowed()==='default')ask()}
 const down=(why)=>{const had=open;open=paid=false;root=document;sheet.classList.remove('up');sheet.hidden=true;behind.forEach(e=>e.inert=false);news(why??'');title('スマホ');if(had)$('#waiting').focus()};
 const up=()=>{hush();if(!now||open&&!paid)return;const t=now;open=true;paid=false;notice.hidden=true;sheet.replaceChildren($('#approval').content.cloneNode(true));root=sheet;sheet.scrollTop=0;
-q('#amount').firstChild.data=t.amount.toLocaleString('ja-JP');q('#to').textContent=t.name;q('#bank').textContent=t.bank+' …'+t.last4;q('#from').textContent='普通預金 …'+t.fromLast4;q('#v').textContent='あと約'+t.minutes+'分';
+q('#amount').firstChild.data=t.amount.toLocaleString('ja-JP');q('#to').textContent=t.name;q('#bank').textContent=t.bank;q('#number').textContent=t.number;q('#from').textContent='普通預金 '+t.fromNumber;q('#v').textContent='あと約'+t.minutes+'分';
 q('#ok').onclick=()=>{working=true;busy(async()=>{await approve(t.id,'会話の中の画面も「振り込みました」に変わります。','閉じる');paid=true;done=t.id;now=undefined}).finally(()=>{working=false})};
 q('#later').onclick=()=>{down(now?CALL:'');notice.hidden=!now};
 behind.forEach(e=>e.inert=true);sheet.hidden=false;sheet.offsetHeight;sheet.classList.add('up');title('振込の承認');q('#heading').focus()};

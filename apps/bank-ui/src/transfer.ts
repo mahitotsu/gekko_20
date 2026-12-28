@@ -4,11 +4,15 @@ type Status = 'PENDING' | 'DONE' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSE
 interface Transfer {
   id: string; name: string; bank: string; last4: string; fromLast4: string; amount: number; fee: number;
   status: Status; doneAt?: string; balanceAfter?: number; approveUrl?: string;
+  /** 相手と自分の口座番号の全桁。画面が今の状態を読んだときだけ届く。会話には送らない */
+  number?: string; fromNumber?: string;
+  /** 候補にない、初めての相手か */
+  first?: boolean;
   /** 「スマホ」の小窓が開いていて、通知が届くか */
   phone?: boolean;
 }
 const TITLE: Record<Status, string> = {
-  PENDING: 'この内容で振り込みますか', DONE: '振り込みました', CANCELLED: '取り消しました', FAILED: '振り込めませんでした', EXPIRED: '承認の期限が切れました', SUPERSEDED: 'この振込は使えません',
+  PENDING: '振込の準備ができました', DONE: '振り込みました', CANCELLED: '取り消しました', FAILED: '振り込めませんでした', EXPIRED: '承認の期限が切れました', SUPERSEDED: 'この振込は使えません',
 };
 const NOTE: Record<Status, string> = {
   PENDING: '', DONE: '', CANCELLED: 'お金は動いていません。', FAILED: '承認の時点で残高が足りないなどの理由で、実行できませんでした。お金は動いていません。',
@@ -36,6 +40,9 @@ function button(id: 'main' | 'second', label: string | undefined, act?: () => vo
 }
 const who = (x: Transfer) => `${x.name} さん（${x.bank} …${x.last4}）`;
 
+/** 口座番号。全桁が届くまでは出さない。全桁を読めない環境と、古い振込でだけ、末尾 4 桁にする */
+const digits = (full: string | undefined, last4: string) => full ?? (known || !app.getHostCapabilities()?.serverTools ? `…${last4}` : '');
+
 function render() {
   if (!t) return;
   const x = t, done = x.status === 'DONE';
@@ -43,14 +50,19 @@ function render() {
   bigMoney($('amount'), x.amount);
   $('way').className = `way${done ? ' done' : x.status === 'PENDING' ? '' : ' stopped'}`;
   $('way').setAttribute('aria-label', done ? `普通預金から ${x.name} さんへ届きました` : x.status === 'PENDING' ? `普通預金から ${x.name} さんへ、これから送ります` : `${x.name} さんへは送っていません`);
-  $('me').textContent = `あなた …${x.fromLast4}`;
+  $('me').textContent = `あなた ${digits(x.fromNumber, x.fromLast4)}`;
   $('you').textContent = x.name;
-  $('k1').textContent = done ? '日時' : '銀行・口座';
-  $('v1').textContent = done && x.doneAt ? `${dayLabel(x.doneAt)} ${x.doneAt.slice(11, 16)}` : `${x.bank} …${x.last4}`;
+  $('bank').textContent = x.bank;
+  $('number').textContent = digits(x.number, x.last4);
+  $('k1').hidden = $('v1').hidden = !done || !x.doneAt;
+  if (x.doneAt) $('v1').textContent = `${dayLabel(x.doneAt)} ${x.doneAt.slice(11, 16)}`;
   $('fee').textContent = money(x.fee);
   $('k3').hidden = $('v3').hidden = x.balanceAfter === undefined;
   if (x.balanceAfter !== undefined) $('v3').textContent = money(x.balanceAfter);
   const waiting = known && x.status === 'PENDING';
+  $('still').hidden = !waiting;
+  $('first').hidden = !waiting || !x.first;
+  $('name').textContent = `${x.name} さん`;
   if (known) $('note').textContent = !waiting ? NOTE[x.status] : x.phone ? 'スマホの画面に通知しました。通知を押して承認すると、この画面が変わります。'
     : '下のボタンを押すと、承認のページが新しいタブで開きます。スマホの画面を登録して開いておくと、通知から承認できます。';
   $('phone').hidden = !waiting || !!x.phone;
@@ -61,12 +73,11 @@ function render() {
     button('main', x.phone ? '通知が届かないときは、別のタブで承認する' : '銀行のページで承認する', () => void approve());
     button('second', talk ? '修正する' : '取り消す', () => void revise());
   } else {
-    // 済んだ後は、主ボタンの色を使わない
-    button('main', done && talk ? '残高を見る' : undefined, () => void say(app, '残高を見せて'));
-    button('second', !talk ? undefined : done ? '同じ相手にもう一度' : x.status === 'SUPERSEDED' ? undefined : 'もう一度用意する',
-      () => void say(app, done ? `${who(x)}にもう一度振り込みたい` : `${who(x)}への ${money(x.amount)}の振込を、もう一度用意して`));
+    // 済んだ振込は記録として残し、別の用件へ進むボタンは置かない
+    button('main', undefined);
+    button('second', !talk || done || x.status === 'SUPERSEDED' ? undefined : 'もう一度用意する', () => void say(app, `${who(x)}への ${money(x.amount)}の振込を、もう一度用意して`));
   }
-  $('main').className = waiting && x.phone ? 'quiet' : done ? 'sub' : '';
+  $('main').className = waiting && x.phone ? 'quiet' : '';
 }
 
 async function call(name: 'get_transfer' | 'cancel_transfer'): Promise<boolean> {

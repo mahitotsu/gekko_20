@@ -13,8 +13,6 @@ const P: Record<string, string> = {
   現金: '<rect x="2" y="6" width="20" height="12"/><circle cx="12" cy="12" r="3"/><path d="M5.500 12h.01M18.500 12h.01"/>',
   振込: '<path d="M3 8h17M16 4l4 4-4 4M21 16H4M8 12l-4 4 4 4"/>',
   その他: '<circle cx="12" cy="12" r="9"/><path d="M8 12h.01M12 12h.01M16 12h.01"/>',
-  残高: '<path d="M3 20h18M3 9h4v3h4v4h4V6h6"/>',
-  明細: '<path d="M3 5h18v4H3zM12 5v4M17 5v4M3 14h18M3 19h12"/>',
 };
 /** 中身はこのファイルの固定の図だけで、外から来た文字は入らない */
 export function icon(name: string): HTMLElement {

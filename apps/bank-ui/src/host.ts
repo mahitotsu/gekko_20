@@ -44,6 +44,23 @@ export function start<T>(name: string, render: (data: T, app: App) => void, mode
   return app;
 }
 
+/** 自分の口座の呼び名。口座番号の全桁は、画面だけが呼ぶツールで読み、会話には送らない。届くまでは番号を出さず、読めないときだけ末尾 4 桁にする */
+export function accountName(app: App, changed: () => void) {
+  let number: string | undefined, tried = false;
+  return {
+    async load() {
+      if (number) return;
+      if (app.getHostCapabilities()?.serverTools) {
+        const r = await app.callServerTool({ name: 'get_account_number', arguments: {} }).catch(() => undefined);
+        if (!r?.isError) number = (r?.structuredContent as { number?: string } | undefined)?.number;
+      }
+      tried = true;
+      changed();
+    },
+    text: (last4: string) => (number ? `普通預金 ${number}` : tried ? `普通預金 …${last4}` : '普通預金'),
+  };
+}
+
 export const canSay = (app: App) => !!app.getHostCapabilities()?.message;
 /** 利用者の発言として会話に送る。送れなければ、手で入力してもらう文を出す */
 export async function say(app: App, text: string) {
@@ -52,10 +69,4 @@ export async function say(app: App, text: string) {
   const r = await app.sendMessage({ role: 'user', content: [{ type: 'text', text }] }).catch(() => ({ isError: true }));
   for (const b of buttons) b.disabled = false;
   $('error').textContent = r.isError ? `会話に送れませんでした。「${text}」と入力してください。` : '';
-}
-/** 押すと会話に文を送るボタン。発言を送れないホストでは、押せないボタンを見せない */
-export function sayButton(app: App, id: string, text: string) {
-  const b = $<HTMLButtonElement>(id);
-  b.hidden = !canSay(app);
-  b.onclick = () => void say(app, text);
 }

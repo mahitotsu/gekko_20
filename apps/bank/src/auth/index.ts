@@ -104,7 +104,7 @@ async function open(provider: Provider, host: string, uid: string, step: string,
 }
 
 const viewOf = (t: Transfer) => ({
-  id: t.id, name: t.name, bank: t.bank, last4: t.number.slice(-4), fromLast4: t.fromLast4, amount: t.amount, minutes: Math.ceil((t.expiresAt - now()) / 60),
+  id: t.id, name: t.name, bank: t.bank, number: t.number, fromNumber: t.fromNumber ?? `…${t.fromLast4}`, amount: t.amount, minutes: Math.ceil((t.expiresAt - now()) / 60),
 });
 
 // __Host- を付けると、ほかのドメインやパスからは書き換えられない。

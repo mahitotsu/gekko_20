@@ -1,16 +1,14 @@
 import { createHash } from 'node:crypto';
 import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@modelcontextprotocol/ext-apps/server';
-import { McpServer, createMcpHandler, type McpRequestContext } from '@modelcontextprotocol/server';
+import { CLIENT_CAPABILITIES_META_KEY, McpServer, createMcpHandler, inputRequired, inputResponse, type McpRequestContext } from '@modelcontextprotocol/server';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
 import { accountOf, balanceOf, linesOf, type Account } from '../lib/bank.ts';
 import { env } from '../lib/db.ts';
 import { fromResponse, toRequest, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
-import { BANKS, MAX_AMOUNT, TransferError, balanceAfter, cancelTransfer, getTransfer, payeesOf, phoneActive, prepareTransfer, type Payee, type Transfer, type TransferStatus } from '../lib/transfers.ts';
+import { BANKS, MAX_AMOUNT, TransferError, balanceAfter, cancelTransfer, getTransfer, payeesOf, phoneActive, prepareTransfer, rememberPayee, type Bank, type Payee, type Transfer, type TransferStatus } from '../lib/transfers.ts';
 import { addDays, addMonths, lastDayOf, monthOf, nowJst, todayJst, SAMPLE_MONTHS, type Line } from '@gekko/core';
 import balanceHtml from '../../../bank-ui/dist/balance.html';
-import menuHtml from '../../../bank-ui/dist/menu.html';
-import payeesHtml from '../../../bank-ui/dist/payees.html';
 import transactionsHtml from '../../../bank-ui/dist/transactions.html';
 import transferHtml from '../../../bank-ui/dist/transfer.html';
 import icon from '../../dist/icon.txt';
@@ -18,11 +16,11 @@ import icon from '../../dist/icon.txt';
 const issuer = env('ISSUER').replace(/\/$/, '');
 const resource = env('RESOURCE');
 const jwks = createRemoteJWKSet(new URL(`${issuer}/jwks`));
-const MENU = 'ui://gekko/menu.html';
-const PAYEES = 'ui://gekko/payees.html';
 const TRANSFER = 'ui://gekko/transfer.html';
 const BALANCE = 'ui://gekko/balance.html';
 const TRANSACTIONS = 'ui://gekko/transactions.html';
+/** 質問フォームの「ほかの相手」 */
+const OTHER = 'other';
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
 const yen = (n: number) => `${n.toLocaleString('ja-JP')}円`;
@@ -37,11 +35,10 @@ const byCategory = (lines: Pick<Line, 'category' | 'amount'>[], sign: 1 | -1) =>
   for (const l of lines) if (l.amount * sign > 0) m.set(l.category, (m.get(l.category) ?? 0) + Math.abs(l.amount));
   return [...m].sort((x, y) => y[1] - x[1]).map(([category, amount]) => ({ category, amount }));
 };
-/** Claude と画面に渡す振込先。口座番号は下 4 桁だけにする */
-const publicPayee = (p: Payee) => ({ payeeId: p.payeeId, name: p.name, bank: p.bank, last4: p.number.slice(-4) });
+/** Claude に渡す振込先。口座番号は下 4 桁だけにする */
 const payeeRows = (ps: Payee[]) => ps.map((p) => `${p.payeeId} ${p.name}（${p.bank} 末尾 ${p.number.slice(-4)}）`);
 const publicTransfer = (t: Transfer, status: TransferStatus, balance: number | undefined) => ({
-  id: t.id, name: t.name, bank: t.bank, last4: t.number.slice(-4), fromLast4: t.fromLast4, amount: t.amount, fee: 0, status, doneAt: t.doneAt, balanceAfter: balance,
+  id: t.id, name: t.name, bank: t.bank, last4: t.number.slice(-4), fromLast4: t.fromLast4, amount: t.amount, first: t.first, fee: 0, status, doneAt: t.doneAt, balanceAfter: balance,
 });
 /** 明細のある月。口座開設時の見本の最初の月から、今月まで */
 function monthsOf(a: Account, today: string): string[] {
@@ -61,23 +58,12 @@ function build(ctx: McpRequestContext): McpServer {
   });
 
   for (const [name, uri, text] of [
-    ['残高', BALANCE, balanceHtml], ['明細', TRANSACTIONS, transactionsHtml], ['機能一覧', MENU, menuHtml], ['振込先', PAYEES, payeesHtml], ['振込', TRANSFER, transferHtml],
+    ['残高', BALANCE, balanceHtml], ['明細', TRANSACTIONS, transactionsHtml], ['振込', TRANSFER, transferHtml],
   ] as const) {
     registerAppResource(server, name, uri, { mimeType: RESOURCE_MIME_TYPE }, async () => ({
       contents: [{ uri, mimeType: RESOURCE_MIME_TYPE, text, _meta: { ui: { prefersBorder: true, domain: viewDomain } } }],
     }));
   }
-
-  registerAppTool(server, 'show_menu', {
-    title: '機能一覧',
-    description: 'この銀行でできること（残高、明細、振込）を選べる一覧を、画面に出す。利用者が「何ができる？」「メニュー」のように聞いたときや、銀行の用事を決めていないときに使う。したいことが決まっているときは、それぞれのツールを直接使う。',
-    inputSchema: {},
-    annotations: READ_ONLY,
-    _meta: { ui: { resourceUri: MENU } },
-  }, async () => ({
-    content: [{ type: 'text' as const, text: '機能一覧を画面に表示済み。できることは、残高を見る、明細を見る、振り込む。利用者が選ぶのを待つ。' }],
-    structuredContent: { items: ['balance', 'transactions', 'transfer'] },
-  }));
 
   registerAppTool(server, 'get_balance', {
     title: '残高',
@@ -159,21 +145,6 @@ function build(ctx: McpRequestContext): McpServer {
     return { content: [{ type: 'text' as const, text }] };
   });
 
-  registerAppTool(server, 'choose_payee', {
-    title: '振込先を選ぶ',
-    description: '振込先の候補を、選べる一覧として画面に出す。利用者が振り込みたいと言い、相手をまだ言っていないときだけ使う。相手が分かっているときは、find_payees で候補を調べて prepare_transfer に進む。',
-    inputSchema: {},
-    annotations: READ_ONLY,
-    _meta: { ui: { resourceUri: PAYEES } },
-  }, async () => {
-    if (!(await accountOf(userId))) return error(NO_ACCOUNT);
-    const ps = (await payeesOf(userId)).slice(0, 5);
-    return {
-      content: [{ type: 'text' as const, text: ['振込先の候補を画面に表示済み。利用者が選ぶのを待つ。選んだ後に金額が分からなければ、文字で聞く。目印、名前、銀行の順。', ...payeeRows(ps)].join('\n') }],
-      structuredContent: { payees: ps.map(publicPayee) },
-    };
-  });
-
   server.registerTool('find_payees', {
     title: '振込先を調べる',
     description: '振込先の候補（過去に振り込んだ相手と見本）を、画面を出さずに調べる。利用者が相手の名前を言ったときに、prepare_transfer に渡す payeeId を得るために使う。同じ名前が複数あるときや、近い名前しかないときは、利用者に確かめる。',
@@ -182,14 +153,90 @@ function build(ctx: McpRequestContext): McpServer {
   }, async () => {
     if (!(await accountOf(userId))) return error(NO_ACCOUNT);
     const ps = (await payeesOf(userId)).slice(0, 50);
-    return { content: [{ type: 'text' as const, text: ['利用者には見えていない。目印、名前、銀行の順。ここにない相手は、銀行名と 7 桁の口座番号を利用者に聞く。', ...payeeRows(ps)].join('\n') }] };
+    return { content: [{ type: 'text' as const, text: ['利用者には見えていない。目印、名前、銀行の順。金額が分からないときや、相手がここにないときは、ask_transfer で聞く。', ...payeeRows(ps)].join('\n') }] };
+  });
+
+  // 画面を持たない。答えがなかったときに、空のカードを会話に残さないため、prepare_transfer と分けている
+  server.registerTool('ask_transfer', {
+    title: '振込の相手と金額を聞く',
+    description: '振込の相手と金額のうち、足りないものを、会話の中の質問フォームで利用者に聞く。利用者が振り込みたいと言い、相手か金額をまだ言っていないときに使う。文字で聞き返す前に、まずこれを使う。相手が分かっていれば、find_payees で得た payeeId を渡す。金額が分かっていれば amount を渡す。候補にない相手の口座番号も、このフォームで聞ける。両方分かっているときは使わず、prepare_transfer に進む。この時点では、振込は用意されず、お金も動かない。',
+    inputSchema: z.object({
+      payeeId: z.string().max(40).optional().describe('find_payees が返した目印（payee- で始まる）。相手が分かっているときだけ'),
+      amount: z.number().int().min(1).max(MAX_AMOUNT).optional().describe('金額（円）。利用者が言ったときだけ'),
+    }),
+    annotations: READ_ONLY,
+  }, async ({ payeeId, amount }, ctx) => {
+    if (!(await accountOf(userId))) return error(NO_ACCOUNT);
+    const tell = (text: string) => ({ content: [{ type: 'text' as const, text }] });
+    const ready = (p: Payee, yenAmount: number) => tell(`利用者が選んだ相手は ${payeeRows([p])[0]}、金額は ${yen(yenAmount)}（${yenAmount}）。振込はまだ用意していない。続けて prepare_transfer を、この payeeId と金額で呼び、確認画面を出す。`);
+    const all = await payeesOf(userId);
+    const given = payeeId ? all.find((p) => p.payeeId === payeeId) : undefined;
+    if (payeeId && !given) return error('その振込先は候補にありません。find_payees で調べ直すか、payeeId を指定せずに呼んでください。');
+    if (given && amount) return ready(given, amount);
+    const known = `${given ? `相手は ${given.name} と分かっている。` : ''}${amount ? `金額は ${yen(amount)} と分かっている。` : ''}`;
+    const missing = [!given && '相手', !amount && '金額'].filter(Boolean).join('と');
+
+    const can = (ctx.mcpReq.envelope as Record<string, any> | undefined)?.[CLIENT_CAPABILITIES_META_KEY]?.elicitation;
+    // 空の指定は、フォームに対応しているという意味になる
+    if (!can || (can.url && !can.form)) {
+      return tell([`この会話では質問フォームを出せない。振込はまだ用意していない。${known}${missing}を、文字で利用者に聞く。${given ? '' : '次の候補の名前を添え、ほかの相手なら銀行名と 7 桁の口座番号を教えてもらう。'}`, ...(given ? [] : payeeRows(all.slice(0, 5)))].join('\n'));
+    }
+    const noAnswer = (action: string) => tell(action === 'decline'
+      ? `利用者は質問フォームに答えないことを選んだ。振込はまだ用意していない。${known}${missing}を文字で伝えて続けるか、今回はやめるかを、一度だけ聞く。フォームは出し直さない。`
+      : `質問フォームは、答えがないまま閉じた。振込はまだ用意していない。${known}そのことを伝え、続けるなら${missing}を文字で書いてもらう。フォームは出し直さない。`);
+    const invalid = () => tell(`フォームの答えが正しくなかった。振込はまだ用意していない。${known}${missing}を、文字で利用者に聞く。`);
+    const isAmount = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= MAX_AMOUNT;
+
+    // 2 つ目のフォームの答え。金額は requestState で戻ってくる。書き換えられても Claude が渡す金額と同じ扱いで、確認画面とパスキーを通らないとお金は動かない
+    const account = inputResponse(ctx.mcpReq.inputResponses, 'account');
+    if (account.kind !== 'missing') {
+      if (account.kind !== 'elicit' || account.action !== 'accept') return noAnswer(account.kind === 'elicit' ? account.action : 'cancel');
+      const sum = amount ?? Number(ctx.mcpReq.requestState());
+      if (!isAmount(sum)) return invalid();
+      try {
+        return ready(await rememberPayee(userId, account.content?.bank as Bank, String(account.content?.number ?? '').trim()), sum);
+      } catch (e) {
+        if (e instanceof TransferError) return tell(`${e.message}振込はまだ用意していない。金額は ${yen(sum)}。理由を伝え、銀行名と口座番号を文字で聞く。`);
+        throw e;
+      }
+    }
+
+    const answer = inputResponse(ctx.mcpReq.inputResponses, 'transfer');
+    if (answer.kind === 'missing') {
+      // フォームは利用者が見る画面なので、口座番号は全桁を出す。Claude に返す答えの文字には入れない
+      const payee = { type: 'string' as const, title: '振込先', oneOf: [...all.slice(0, 20).map((p) => ({ const: p.payeeId, title: `${p.name}（${p.bank} ${p.number}）` })), { const: OTHER, title: 'ほかの相手' }] };
+      const yenField = { type: 'integer' as const, title: '金額（円）', minimum: 1, maximum: MAX_AMOUNT };
+      const question = given ? `${given.name} さん（${given.bank} ${given.number}）に、いくら振り込みますか。` : amount ? `だれに ${yen(amount)}を振り込みますか。` : 'だれに、いくら振り込みますか。';
+      return inputRequired({ inputRequests: { transfer: inputRequired.elicit({
+        message: `ゲッコー銀行です。${question}この後、銀行の確認画面が出ます。`,
+        requestedSchema: { type: 'object', properties: { ...(given ? {} : { payee }), ...(amount ? {} : { amount: yenField }) }, required: [...(given ? [] : ['payee']), ...(amount ? [] : ['amount'])] },
+      }) } });
+    }
+    if (answer.kind !== 'elicit' || answer.action !== 'accept') return noAnswer(answer.kind === 'elicit' ? answer.action : 'cancel');
+    const sum = amount ?? answer.content?.amount;
+    if (!isAmount(sum)) return invalid();
+    if (!given && answer.content?.payee === OTHER) {
+      return inputRequired({ requestState: String(sum), inputRequests: { account: inputRequired.elicit({
+        message: 'ゲッコー銀行です。ほかの相手の口座を教えてください。名前は銀行が調べて、確認画面に出します。',
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            bank: { type: 'string', title: '銀行', oneOf: BANKS.map((b) => ({ const: b, title: b })) },
+            number: { type: 'string', title: '口座番号（7 桁）', minLength: 7, maxLength: 7 },
+          },
+          required: ['bank', 'number'],
+        },
+      }) } });
+    }
+    const chosen = given ?? all.find((p) => p.payeeId === answer.content?.payee);
+    return chosen ? ready(chosen, sum) : invalid();
   });
 
   registerAppTool(server, 'prepare_transfer', {
     title: '振込の確認',
-    description: `振込を用意し、宛先と金額の確認画面を出す。この時点ではお金は動かない。利用者が画面から銀行のページを開き、パスキーで承認したときだけ振り込まれる。相手は、payeeId か、bank と accountNumber の組で指定する。金額や相手を推測で埋めず、分からなければ利用者に聞く。振込は承認した時にすぐ実行され、予約や日付の指定はできない。利用者が明日などの日を指定したら、予約できないことを伝え、今振り込むか、その日に改めて頼むかを聞く。日の指定がなければ、すぐに用意する。直したいと言われたら、新しい内容でもう一度呼ぶ（前の承認待ちは使えなくなる）。`,
+    description: `振込を用意し、宛先と金額の確認画面を出す。この時点ではお金は動かない。利用者が画面から銀行のページを開き、パスキーで承認したときだけ振り込まれる。相手は、payeeId か、bank と accountNumber の組で指定する。金額や相手を推測で埋めず、足りなければ ask_transfer で聞く。振込は承認した時にすぐ実行され、予約や日付の指定はできない。利用者が明日などの日を指定したら、予約できないことを伝え、今振り込むか、その日に改めて頼むかを聞く。日の指定がなければ、すぐに用意する。直したいと言われたら、新しい内容でもう一度呼ぶ（前の承認待ちは使えなくなる）。`,
     inputSchema: {
-      payeeId: z.string().max(40).optional().describe('find_payees か choose_payee が返した目印（payee- で始まる）'),
+      payeeId: z.string().max(40).optional().describe('find_payees か ask_transfer が返した目印（payee- で始まる）'),
       bank: z.enum(BANKS).optional().describe('候補にない相手の銀行名'),
       accountNumber: z.string().regex(/^\d{7}$/).optional().describe('候補にない相手の、7 桁の口座番号'),
       amount: z.number().int().min(1).max(MAX_AMOUNT).describe('金額（円）'),
@@ -210,6 +257,15 @@ function build(ctx: McpRequestContext): McpServer {
     }
   });
 
+  // 画面だけが使う。残高と明細の画面に、自分の口座番号を全桁で出すため。Claude が受け取る get_balance と list_transactions の結果には入れない
+  registerAppTool(server, 'get_account_number', {
+    title: '口座番号', description: '画面が、利用者自身の口座番号を読む。', inputSchema: {}, annotations: READ_ONLY, _meta: { ui: { visibility: ['app'] } },
+  }, async () => {
+    const a = await accountOf(userId);
+    if (!a) return error(NO_ACCOUNT);
+    return { content: [{ type: 'text' as const, text: '画面に表示済み。' }], structuredContent: { number: a.number } };
+  });
+
   // 画面だけが使う。この指定は守りにならないので、持ち主かどうかを毎回確かめる
   const ownTransfer = async (id: string) => {
     const r = await getTransfer(id);
@@ -223,7 +279,8 @@ function build(ctx: McpRequestContext): McpServer {
     const [balance, phone] = await Promise.all([pending ? balanceOf(t.accountId).then((b) => b - t.amount) : balanceAfter(t), pending && phoneActive(userId)]);
     return {
       content: [{ type: 'text' as const, text: status }],
-      structuredContent: { ...publicTransfer(t, status, balance), phone, approveUrl: pending ? `${issuer}/approve/${t.id}` : undefined },
+      // 口座番号の全桁は、利用者が照らし合わせるために、画面だけが呼ぶこのツールで渡す。Claude が受け取る prepare_transfer の結果には入れない
+      structuredContent: { ...publicTransfer(t, status, balance), number: t.number, fromNumber: t.fromNumber, phone, approveUrl: pending ? `${issuer}/approve/${t.id}` : undefined },
     };
   };
   const byId = { id: z.string().max(64) };

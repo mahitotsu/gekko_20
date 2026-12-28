@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { accountOf, balanceOf, linesOf, openAccount, type Account } from './bank.ts';
 import { db } from './db.ts';
 import { audit, createTestTable } from './testing.ts';
-import { OWN_BANK, balanceAfter, cancelTransfer, challengeOf, executeTransfer, getTransfer, latestTransfer, markPhone, payeesOf, phoneActive, prepareTransfer } from './transfers.ts';
+import { OWN_BANK, balanceAfter, cancelTransfer, challengeOf, executeTransfer, getTransfer, latestTransfer, markPhone, payeesOf, phoneActive, prepareTransfer, rememberPayee } from './transfers.ts';
 
 const decl = { purpose: '生計費の決済', occupation: '会社員' };
 let n = 0;
@@ -34,6 +34,29 @@ describe('振込', () => {
     expect((await all(b))[0]).toMatchObject({ description: '振込 月光 花子', amount: 3000, balance: y + 3000 });
     expect(await balanceAfter((await getTransfer(transfer.id))!.transfer)).toBe(x - 3000);
     await audit();
+  });
+  it('質問フォームで入力された相手は、本人だけが、期限まで目印で指定できる。振り込むまでは初めての相手', async () => {
+    const [a, b] = [await person('甲'), await person('乙')];
+    const p = await rememberPayee(a.userId, other.bank, other.number);
+    expect((await payeesOf(a.userId)).some((x) => x.payeeId === p.payeeId)).toBe(false);
+    const { transfer } = await prepareTransfer(a.userId, { payeeId: p.payeeId }, 100);
+    expect(transfer).toMatchObject({ ...other, name: p.name, first: true });
+    await expect(prepareTransfer(b.userId, { payeeId: p.payeeId }, 100)).rejects.toThrow('候補にありません');
+    await db.send(new UpdateCommand({
+      TableName: process.env.BANK_TABLE, Key: { pk: `USER#${a.userId}`, sk: `ENTERED#${p.payeeId}` }, UpdateExpression: 'SET #t = :t',
+      ExpressionAttributeNames: { '#t': 'ttl' }, ExpressionAttributeValues: { ':t': 1 },
+    }));
+    await expect(prepareTransfer(a.userId, { payeeId: p.payeeId }, 100)).rejects.toThrow('候補にありません');
+    const again = (await prepareTransfer(a.userId, other, 100)).transfer;
+    expect(again.first).toBe(true);
+    expect(await executeTransfer(again)).toBe('DONE');
+    expect((await prepareTransfer(a.userId, { payeeId: p.payeeId }, 100)).transfer.first).toBe(false);
+    // 見本の候補は、番号で指定しても初めてとは見なさない
+    expect((await prepareTransfer(a.userId, { bank: 'みかづき銀行', number: '2051834' }, 100)).transfer.first).toBe(false);
+    await expect(rememberPayee(a.userId, OWN_BANK, a.number)).rejects.toThrow('ご自分の口座');
+    await expect(rememberPayee(a.userId, OWN_BANK, '0000000')).rejects.toThrow('ありません');
+    await expect(rememberPayee(a.userId, 'みかづき銀行', '12345')).rejects.toThrow('7 桁');
+    await expect(rememberPayee(a.userId, '知らない銀行' as never, '1234567')).rejects.toThrow('振り込める銀行');
   });
   it('同じ振込を同時に 10 回実行しても、動くのは 1 回だけ', async () => {
     const a = await person('甲');

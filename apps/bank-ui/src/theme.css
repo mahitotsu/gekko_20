@@ -18,6 +18,9 @@ header{position:relative;overflow:hidden;flex:none;padding:1rem 1.5rem;backgroun
 .sky.pay h1{font-size:1rem}.sky .n{white-space:nowrap;font-size:min(3rem,12.5vw);font-weight:600;line-height:1.2;letter-spacing:-.01em;font-variant-numeric:tabular-nums}.sky .n small{margin-left:.25rem;font-size:50%}
 /* ヤモリは、振込が済むと月を横切って進む */
 .moon .gecko{transition:transform 1.4s cubic-bezier(.4,0,.2,1)}.paid .moon .gecko{transform:translate(17px,8px)}
+/* 承認では月を小さくし、照らし合わせる金額、名前、口座番号に場所を譲る */
+.pay .moon{width:72px;height:72px;margin:.5rem 0 0 auto}.pay .moon .gecko{width:58px;height:58px;transform:translate(7px,8px)}.pay.paid .moon .gecko{transform:translate(10px,4px)}
+.to{margin:0 0 1rem;padding-bottom:1rem;border-bottom:1px solid var(--rule);line-height:1.35;overflow-wrap:anywhere}.to>span{display:block;color:var(--soft)}.to b{font-size:1.5rem;font-weight:600}.to div{margin-top:.25rem}.to div b{font-variant-numeric:tabular-nums;letter-spacing:.04em}
 @media (prefers-reduced-motion:reduce){.moon .gecko{transition:none}}
 main{display:flex;flex:1;flex-direction:column}section,form{display:flex;flex:1;flex-direction:column}
 section{padding:1.5rem 1.5rem 0}section>h1{margin:0 0 .75rem;font-size:1.375rem;line-height:1.4}section>h1:focus,.sky h1:focus{outline:0}p{margin:0 0 1rem}

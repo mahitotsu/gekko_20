@@ -37,8 +37,10 @@ for (let t = Date.UTC(2026, 10, 28); t <= Date.UTC(2026, 11, 28); t += 86400e3) 
 const month = all.filter((l) => l.at >= '2026-11-28');
 const balance = { last4: '4821', balance: all[0].balance, asOf: '2026-12-28T10:24:00', from: '2026-11-28', days, topDeposit: { day: '2026-12-25', category: '給与' }, in: sum(month, 1), out: sum(month, -1) };
 const transfer = { id: 'x'.repeat(32), name: '星野 太郎', bank: 'みかづき銀行', last4: '1834', fromLast4: '4821', amount: 3000, fee: 0, status: 'PENDING', balanceAfter: all[0].balance - 3000 };
-const payees = [['乙女坂プロパティマネジメント', 'ゲッコー銀行', '7302'], ['星野 太郎', 'みかづき銀行', '1834'], ['朝日 ゆう', 'こもれび銀行', '0296'], ['コモレビ不動産', 'よあけ信用金庫', '6627']]
-  .map(([name, bank, last4], i) => ({ payeeId: `payee-${i}`, name, bank, last4 }));
+/** 画面だけが読む全桁 */
+const numbers = { number: '2051834', fromNumber: '3104821' };
+
+const readLines = ({ name, arguments: a }) => ({ content: [], structuredContent: name === 'get_account_number' ? { number: numbers.fromNumber } : linesOf(a.month ?? '2026-12', a.direction) });
 
 const hostJs = (await build({
   stdin: {
@@ -58,6 +60,7 @@ window.boot = async (html, result, { caps, context }) => {
   const ready = new Promise((r) => { bridge.oninitialized = r; });
   await bridge.connect(new PostMessageTransport(f.contentWindow, f.contentWindow));
   await ready;
+  window.mode = (displayMode) => bridge.setHostContext({ ...context, displayMode });
   window.again = () => bridge.sendToolResult(result);
   await bridge.sendToolResult(result);
 };`,
@@ -97,7 +100,7 @@ async function inspect(p, label, target = p.frames()[1] ?? p) {
       small: [...document.querySelectorAll('button,a.button')].filter((e) => seen(e) && e.getBoundingClientRect().height < (matchMedia('(pointer:fine)').matches && document.querySelector('.head') ? 36 : 44)).map((e) => e.textContent),
       // 文字、ヤモリ、線の先端が重なっていないか
       touching: (() => {
-        const things = [...document.querySelectorAll('.chart span,.chart .gecko,.dot,.sky h1,.sky .n,.moon,.bar span')].filter((e) => seen(e) && getComputedStyle(e).visibility !== 'hidden');
+        const things = [...document.querySelectorAll('.chart span,.chart .gecko,.dot,.way .end,.way span,.sky h1,.sky .n,.moon,.bar span')].filter((e) => seen(e) && getComputedStyle(e).visibility !== 'hidden');
         const box = (e) => e.getBoundingClientRect(), name = (e) => e.id || e.getAttribute('class') || e.tagName;
         return things.flatMap((a, i) => things.slice(i + 1).filter((b) => !a.contains(b) && !b.contains(a) && box(a).left < box(b).right && box(b).left < box(a).right && box(a).top < box(b).bottom && box(b).top < box(a).bottom).map((b) => `${name(a)}/${name(b)}`));
       })(),
@@ -106,6 +109,7 @@ async function inspect(p, label, target = p.frames()[1] ?? p) {
       actions: [...document.querySelectorAll('.act button')].filter(seen).length,
     };
   });
+  assert.doesNotMatch(await target.locator('body').innerText(), /(…|\.\.\.|末尾)\s*\d/, `${label}: 口座番号を省略しない`);
   assert.ok(r.over <= 0 && !r.outside.length, `${label}: はみ出し ${JSON.stringify(r)}`);
   assert.deepEqual(r.small, [], `${label}: 低すぎるボタン（指なら 44px、会話のカードをマウスで使うなら 36px）`);
   assert.deepEqual(r.touching, [], `${label}: 重なり`);
@@ -119,15 +123,23 @@ const tag = (v) => `${v.width}${v.dark ? '-dark' : ''}`;
 
 try {
   await Promise.all(VIEWS.map(async (v) => {
-    const lines = ({ arguments: a }) => ({ content: [], structuredContent: linesOf(a.month, a.direction) });
-    for (const [name, data, tool] of [['menu', { items: ['balance', 'transactions', 'transfer'] }], ['payees', { payees }], ['balance', balance], ['transactions', linesOf('2026-12', 'all'), lines]]) {
+    const lines = readLines;
+    for (const [name, data, tool] of [['balance', balance, lines], ['transactions', linesOf('2026-12', 'all'), lines]]) {
       const c = await card(name, data, { ...v, tool });
+      if (name === 'balance') await c.f.locator('#title', { hasText: '普通預金 3104821' }).waitFor();
       await inspect(c.page, `${name}-${tag(v)}`);
+      if (name === 'balance') {
+        await c.f.getByRole('button', { name: '明細を見る' }).click();
+        await c.f.locator('#lines h2').first().waitFor();
+        assert.equal(await c.f.locator('#title').innerText(), '普通預金 3104821 の明細');
+        await inspect(c.page, `balance-full-${tag(v)}`);
+      }
       if (name === 'transactions') {
         assert.equal(await c.f.locator('#lines li').count(), 5);
         await c.f.locator('#all').click();
         await c.f.locator('#lines h2').first().waitFor();
         assert.equal(await c.f.locator('#lines li').count(), data.lines.length);
+        await c.f.locator('#title', { hasText: '普通預金 3104821 の明細' }).waitFor();
         await inspect(c.page, `transactions-full-${tag(v)}`);
         await c.f.getByRole('button', { name: '2026年11月' }).click();
         await c.f.getByRole('button', { name: '入金' }).click();
@@ -136,14 +148,22 @@ try {
         await c.page.waitForFunction((n) => document.querySelector('iframe') && window.log.calls.at(-1).arguments.month === n, '2026-11');
         assert.equal(await c.f.locator('#lines li').count(), want.lines.length);
         assert.match((await c.log()).context.at(-1), /2026-11 の明細/);
+        assert.ok(!JSON.stringify([(await c.log()).context, (await c.log()).said]).includes(numbers.fromNumber), '会話には全桁を送らない');
       }
       await c.page.close();
     }
-    const pending = { ...transfer, approveUrl: `${ORIGIN}/approve/x` };
+    const pending = { ...transfer, ...numbers, approveUrl: `${ORIGIN}/approve/x` };
     let now = pending;
     const c = await card('transfer', transfer, { ...v, tool: () => ({ content: [], structuredContent: now }) });
     await c.f.getByRole('button', { name: '銀行のページで承認する' }).waitFor();
+    assert.deepEqual([await c.f.locator('#title').innerText(), await c.f.locator('#still').isVisible(), await c.f.locator('#first').isVisible()], ['振込の準備ができました', true, false]);
+    assert.equal(await c.f.locator('.payee .acct').innerText(), 'みかづき銀行 2051834', '自分で照らし合わせられるように、相手の口座番号は全桁を出す');
+    assert.equal(await c.f.locator('#me').innerText(), 'あなた 3104821');
     await inspect(c.page, `transfer-1-${tag(v)}`);
+    const n = await card('transfer', { ...transfer, first: true }, { ...v, tool: () => ({ content: [], structuredContent: { ...pending, first: true } }) });
+    await n.f.getByText('初めての相手です').waitFor();
+    await inspect(n.page, `transfer-first-${tag(v)}`);
+    await n.page.close();
     await c.f.locator('#main').click();
     await c.f.getByRole('button', { name: 'スマホの画面を開く' }).click();
     assert.deepEqual((await c.log()).opened, [pending.approveUrl, `${ORIGIN}/phone`]);
@@ -154,52 +174,90 @@ try {
     await inspect(c.page, `transfer-phone-${tag(v)}`);
     now = pending;
     await c.f.getByRole('button', { name: '銀行のページで承認する' }).waitFor({ timeout: 8000 });
-    now = { ...transfer, status: 'DONE', doneAt: '2026-12-28T10:24:00' };
+    now = { ...transfer, ...numbers, status: 'DONE', doneAt: '2026-12-28T10:24:00' };
     await c.f.getByText('振り込みました').waitFor({ timeout: 8000 });
     await c.page.waitForTimeout(2000);
     await inspect(c.page, `transfer-2-${tag(v)}`);
     const [walker, end] = await Promise.all(['.walker', '.end.to'].map((s) => c.f.locator(s).boundingBox()));
     assert.ok(end.x - (walker.x + walker.width) < 8, 'ヤモリが相手の手前まで進む');
     assert.match((await c.log()).context.at(-1), /振り込みました/);
+    assert.ok(!JSON.stringify(await c.log()).includes('2051834'), '会話には全桁を送らない');
     await c.page.close();
   }));
-  ok('5 種類のカードが、明暗と幅 320 / 640px ではみ出さず、操作は下に 2 つまで');
+  ok('3 種類のカードが、明暗と幅 320 / 640px ではみ出さず、操作は下に 2 つまで');
   ok('明細は 5 件だけを会話に出し、大きな画面で全件、月、入出金を切り替えられる');
   ok('承認されると、カードが自分で「振り込みました」に変わり、ヤモリが相手に届く');
 
-  for (const [name, data, press, said] of [
-    ['menu', { items: ['balance', 'transactions', 'transfer'] }, '残高を見る', '残高を見せて'], ['menu', { items: ['balance', 'transactions', 'transfer'] }, '振り込む', '振り込みたい'],
-    ['payees', { payees }, '星野 太郎', '星野 太郎 さん（みかづき銀行 …1834）に振り込みたい'], ['balance', balance, '振り込む', '振り込みたい'], ['balance', balance, '明細を見る', '明細を見せて'],
-  ]) {
-    const c = await card(name, data);
+  // 残高の「明細を見る」。会話には何も送らず、同じカードを大きくして見せる
+  {
+    const lines = readLines;
+    const mode = (c, displayMode) => c.page.evaluate((m) => window.mode(m), displayMode);
+    const c = await card('balance', balance, { tool: lines });
+    for (let i = 0; i < 2; i++) {
+      await c.f.getByRole('button', { name: '明細を見る' }).click();
+      await c.f.locator('#lines h2').first().waitFor();
+      assert.equal(await c.f.locator('#lines li').count(), linesOf('2026-12', 'all').lines.length);
+      assert.equal(await c.f.locator('#now').isVisible(), false);
+      await c.f.getByRole('button', { name: '2026年11月' }).click();
+      await c.f.locator('#lines h2', { hasText: '11月' }).first().waitFor();
+      assert.equal(await c.f.locator('#title').innerText(), '普通預金 3104821 の明細');
+      await mode(c, 'inline');
+      await c.f.locator('#now').waitFor();
+      assert.deepEqual([await c.f.locator('#title').innerText(), await c.f.locator('#detail').isVisible()], ['普通預金 3104821', false]);
+      await inspect(c.page, 'balance-back');
+    }
+    assert.deepEqual((await c.log()).said, []);
+    await c.page.close();
+    // 読み込みの途中で閉じても、残高の表示に明細が混ざらない
+    let release; const gate = new Promise((r) => { release = r; });
+    const slow = await card('balance', balance, { tool: async (p) => { await gate; return lines(p); } });
+    await slow.f.getByRole('button', { name: '明細を見る' }).click();
+    await slow.f.locator('#now').waitFor({ state: 'hidden' });
+    await mode(slow, 'inline');
+    release();
+    await slow.page.waitForTimeout(300);
+    assert.deepEqual([await slow.f.locator('#title').innerText(), await slow.f.locator('#detail').isVisible(), await slow.f.locator('#wait').isVisible()], ['普通預金 3104821', false, false]);
+    await slow.page.close();
+    const broken = await card('balance', balance, { tool: () => ({ isError: true, content: [{ type: 'text', text: '調べられませんでした。' }] }) });
+    await broken.f.getByRole('button', { name: '明細を見る' }).click();
+    await broken.f.getByText('調べられませんでした。').waitFor();
+    assert.equal(await broken.f.locator('#title').innerText(), '普通預金 …4821 の明細', '全桁を読めないときだけ末尾 4 桁');
+    await broken.page.close();
+  }
+  ok('残高のカードを大きく開くと明細になり、閉じると残高に戻る。会話には何も送らない');
+  {
+    const press = '明細を見る', said = '明細を見せて', inline = { modes: ['inline'] };
+    const c = await card('balance', balance, inline);
     await c.f.getByRole('button', { name: press }).click();
     assert.deepEqual((await c.log()).said, [said]);
     await c.page.evaluate(() => { window.failSay = true; });
     await c.f.getByRole('button', { name: press }).click();
     await c.f.getByText(`「${said}」と入力してください`).waitFor();
     await c.page.close();
-    const mute = await card(name, data, { caps: { serverTools: {} } });
-    assert.equal(await mute.f.getByRole('button', { name: press }).isEnabled({ timeout: 500 }).catch(() => false), false);
+    const mute = await card('balance', balance, { ...inline, caps: { serverTools: {} } });
+    assert.equal(await mute.f.getByRole('button', { name: press }).isVisible(), false);
     await mute.page.close();
   }
-  ok('選ぶだけで会話に文が送られ、送れないときは入力する文を案内する');
+  ok('大きく開けない環境では会話に送り、送れないときは入力する文を案内する');
 
   // 会話を開き直すと、古い結果から描き直される。終わった振込に承認ボタンを出さない
   for (const status of ['DONE', 'CANCELLED', 'FAILED', 'EXPIRED', 'SUPERSEDED']) {
     let release;
     const gate = new Promise((r) => { release = r; });
-    const c = await card('transfer', transfer, { calm: true, tool: async () => { await gate; return { content: [], structuredContent: { ...transfer, status, doneAt: status === 'DONE' ? '2026-12-28T10:24:00' : undefined, balanceAfter: status === 'DONE' ? 1000 : undefined } }; } });
+    const c = await card('transfer', transfer, { calm: true, tool: async () => { await gate; return { content: [], structuredContent: { ...transfer, ...numbers, status, doneAt: status === 'DONE' ? '2026-12-28T10:24:00' : undefined, balanceAfter: status === 'DONE' ? 1000 : undefined } }; } });
     assert.equal(await c.f.locator('#act button:visible').count(), 0);
     release();
     await c.page.waitForTimeout(300);
     assert.equal(await c.f.getByRole('button', { name: '銀行のページで承認する' }).count(), 0);
+    assert.equal(await c.f.locator('#still').isVisible(), false);
+    assert.equal(await c.f.locator('#act button:visible').count(), status === 'DONE' || status === 'SUPERSEDED' ? 0 : 1);
     await inspect(c.page, `transfer-${status}`);
     await c.page.close();
   }
   ok('終わった振込を開き直しても、承認ボタンは一度も出ない');
   {
     const calls = [];
-    const c = await card('transfer', transfer, { tool: (p) => { calls.push(p.name); return { content: [], structuredContent: p.name === 'cancel_transfer' ? { ...transfer, status: 'CANCELLED', balanceAfter: undefined } : { ...transfer, approveUrl: `${ORIGIN}/approve/x` } }; } });
+    const c = await card('transfer', transfer, { tool: (p) => { calls.push(p.name); return { content: [], structuredContent: p.name === 'cancel_transfer' ? { ...transfer, status: 'CANCELLED', balanceAfter: undefined } : { ...transfer, ...numbers, approveUrl: `${ORIGIN}/approve/x` } }; } });
     await c.f.getByRole('button', { name: '修正する' }).click();
     await c.f.getByText('取り消しました').waitFor();
     assert.deepEqual([calls.at(-1), (await c.log()).said], ['cancel_transfer', [`星野 太郎 さん（みかづき銀行 …1834）への 3,000円 の振込を直したい`]]);
@@ -237,9 +295,9 @@ try {
   // 銀行のページ
   const bundled = await build({ entryPoints: [`${root}apps/bank/src/pages/pages.ts`], bundle: true, write: false, format: 'esm', platform: 'node', loader: { '.txt': 'text' }, external: ['@aws-sdk/*'] });
   const pages = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`);
-  const view = { id: 'x'.repeat(32), name: '星野 太郎', bank: 'みかづき銀行', last4: '1834', fromLast4: '4821', amount: 1000000, minutes: 5 };
+  const view = { id: 'x'.repeat(32), name: '星野 太郎', bank: 'みかづき銀行', ...numbers, amount: 1000000, minutes: 5 };
   const bank = { login: pages.loginPage('u', 'Claude'), open: pages.openPage('u', 'Claude', false), approve: pages.approvePage(view), start: pages.phoneStartPage(), register: pages.phoneRegisterPage(false), lost: pages.phoneRegisterPage(true), message: pages.messagePage('この手続きは進められません', 'この振込は、もう済んでいます。') };
-  await Promise.all([{ width: 1280 }, { width: 1280, dark: true }, { width: 320 }, { width: 320, dark: true }].map(async (v) => {
+  const bankPages = Promise.all([{ width: 1280 }, { width: 1280, dark: true }, { width: 320 }, { width: 320, dark: true }].map(async (v) => {
     for (const [name, html] of Object.entries(bank)) {
       const page = await browser.newPage({ viewport: { width: v.width, height: v.width === 320 ? 640 : 900 }, colorScheme: v.dark ? 'dark' : 'light', reducedMotion: 'reduce' });
       page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
@@ -263,6 +321,7 @@ try {
       }
       if (name === 'approve') {
         assert.ok(await page.locator('#ok').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight), '承認ボタンが最初から見える');
+        assert.ok(await page.evaluate(() => document.querySelector('#v').getBoundingClientRect().bottom <= document.querySelector('.dock').getBoundingClientRect().top), '承認に要る情報が、動かさなくてもすべて見える');
         await page.click('#ok');
         await page.getByRole('heading', { name: '振り込みました' }).waitFor();
         assert.equal(await page.locator('.dock button').count(), 1);
@@ -271,10 +330,10 @@ try {
       await page.close();
     }
   }));
-  ok('銀行のページは、広い画面では幅 420px のアプリの形、狭い画面では全面。承認後は同じ画面が結果に変わる');
+  const bankOk = () => ok('銀行のページは、広い画面では幅 420px のアプリの形、狭い画面では全面。承認後は同じ画面が結果に変わる');
 
   // 「スマホ」の小窓。サーバーの答えを差し替えて、登録 → 待ち受け → 通知 → 承認 → 完了 → 作り直し → 取り消し → 登録の失効 を通す
-  await Promise.all([{ width: 420 }, { width: 420, dark: true }, { width: 320 }, { width: 320, dark: true }, { width: 420, calm: true }, { width: 1280 }].map(async (v) => {
+  await Promise.all([bankPages.then(bankOk), ...[{ width: 420 }, { width: 420, dark: true }, { width: 320 }, { width: 320, dark: true }, { width: 420, calm: true }, { width: 1280 }].map(async (v) => {
     const page = await browser.newPage({ viewport: { width: v.width, height: v.width === 320 ? 640 : 800 }, colorScheme: v.dark ? 'dark' : 'light', reducedMotion: v.calm ? 'reduce' : 'no-preference' });
     page.on('pageerror', (e) => problems.push(`小窓: ${e.message}`));
     // パソコンの通知を差し替え、出た通知を記録する。隠れているかと、選ばれているかも、試験から変える
@@ -350,7 +409,7 @@ try {
     await page.waitForTimeout(600);
     await shot('4-approve');
     assert.equal(await notice.isVisible(), false);
-    assert.match(await sheet.innerText(), /1,000,000[\s\S]*星野 太郎[\s\S]*みかづき銀行 …1834[\s\S]*普通預金 …4821[\s\S]*あと約5分[\s\S]*承認する/);
+    assert.match(await sheet.innerText(), /1,000,000[\s\S]*星野 太郎[\s\S]*みかづき銀行 2051834[\s\S]*普通預金 3104821[\s\S]*あと約5分[\s\S]*承認する/);
     assert.ok(await sheet.locator('#ok').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight), '承認ボタンが最初から見える');
     // 閉じても通知は残り、押すとまた出る
     await sheet.getByRole('button', { name: '承認せずに閉じる' }).click();
@@ -407,7 +466,7 @@ try {
     registered = false; lost = true;
     await page.getByText('この端末の登録は、使えなくなりました。').waitFor({ timeout: 6000 });
     await page.close();
-  }));
+  })]);
   ok('小窓が裏に隠れていても、パソコンの通知が出る。押すと承認画面が開き、取り消されると消える');
   ok('小窓は、登録すると次から待ち受けで開く。通知は用件だけで、押すと承認画面が開く。閉じる、失敗、完了、作り直し、取り消し、登録の失効に追いつく');
   assert.deepEqual(problems, []);
