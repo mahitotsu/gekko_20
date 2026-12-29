@@ -11,9 +11,12 @@ import { env } from '../lib/db.ts';
 import { GUIDE, guideText } from '../lib/guide.ts';
 import { fromResponse, toRequest, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
 import { approvalFact, cardFact, factsText } from '../lib/notices.ts';
+import { reportFacts } from '../lib/reports.ts';
 import { BANKS, MAX_AMOUNT, TransferError, balanceAfter, cancelTransfer, getTransfer, payeesOf, phoneActive, prepareTransfer, rememberPayee, type Bank, type Payee, type Transfer, type TransferStatus } from '../lib/transfers.ts';
 import { addDays, addMonths, lastDayOf, monthOf, nowJst, todayJst, SAMPLE_MONTHS } from '@gekko/core';
 import { registerAiCard } from './ai-card.ts';
+import { registerCases } from './cases.ts';
+import { registerReports } from './reports.ts';
 import { BALANCE, SCREENS, TRANSACTIONS, TRANSFER, screenOf } from './screens.ts';
 import icon from '../../dist/icon.txt';
 
@@ -33,7 +36,7 @@ const totalsText = (t: Totals) => [
   `入金の合計は ${yen(t.in)}、出金の合計は ${yen(t.out)}${t.cardSpent ? `（うち AI 用カードでの買い物 ${yen(t.cardSpent)}）` : ''}。`,
   t.setAside && `AI 用カードへの取り分け ${yen(t.setAside)} は、出金に入れていない。`,
   t.returned && `AI 用カードから普通預金への戻し ${yen(t.returned)} は、入金に入れていない。`,
-  t.refunded && `AI 用カードでの買い物の返金 ${yen(t.refunded)} は、入金に入れず、出金からも引いていない。`,
+  t.refunded && `返金（買い物の返品と、申し出によるもの）${yen(t.refunded)} は、入金に入れず、出金からも引いていない。`,
 ].filter(Boolean).join('');
 /** Claude に渡す振込先。口座番号は下 4 桁だけにする */
 const payeeRows = (ps: Payee[]) => ps.map((p) => `${p.payeeId} ${p.name}（${p.bank} 末尾 ${p.number.slice(-4)}）`);
@@ -78,8 +81,8 @@ function build(ctx: McpRequestContext): McpServer {
     const today = asOf.slice(0, 10);
     const from = addMonths(today, -1);
     const open = await openCardsOf(userId);
-    const [balance, { lines, totals }, cards, approval] = await Promise.all([
-      balanceOf(a.accountId), activityOf(a, from, today, open), Promise.all(open.map(async (c) => ({ ...c, remaining: await remainingOf(c) }))), latestApproval(userId).then(approvalFact),
+    const [balance, { lines, totals }, cards, approval, reports] = await Promise.all([
+      balanceOf(a.accountId), activityOf(a, from, today, open), Promise.all(open.map(async (c) => ({ ...c, remaining: await remainingOf(c) }))), latestApproval(userId).then(approvalFact), reportFacts(userId),
     ]);
     const aiCard = cards.length ? cards.reduce((n, c) => n + c.remaining, 0) : undefined, aiCards = cards.length;
     // 日ごとの終わりの残高。明細は新しい順なので、各日の最初の 1 件がその日の終わりに当たる
@@ -92,7 +95,7 @@ function build(ctx: McpRequestContext): McpServer {
     const top = lines.filter(isIncome).sort((x, y) => y.amount - x.amount)[0];
     const data = { last4: a.number.slice(-4), balance, asOf, from, days, topDeposit: top && { day: top.at.slice(0, 10), category: top.category }, aiCard, aiCards, ...totals };
     return {
-      content: [{ type: 'text' as const, text: `普通預金（末尾 ${data.last4}）の残高は ${yen(balance)} です（${asOf.replace('T', ' ')} 時点）。${aiCard === undefined ? '' : `ほかに、AI 用カード${aiCards > 1 ? ` ${aiCards} 枚` : ''}に ${yen(aiCard)} を取り分けてある。`}この 1 か月（${from} から今日まで）の${totalsText(totals)}画面に表示済み。${factsText([approval, ...cards.map((c) => cardFact(c, today))])}` }],
+      content: [{ type: 'text' as const, text: `普通預金（末尾 ${data.last4}）の残高は ${yen(balance)} です（${asOf.replace('T', ' ')} 時点）。${aiCard === undefined ? '' : `ほかに、AI 用カード${aiCards > 1 ? ` ${aiCards} 枚` : ''}に ${yen(aiCard)} を取り分けてある。`}この 1 か月（${from} から今日まで）の${totalsText(totals)}画面に表示済み。${factsText([approval, ...cards.map((c) => cardFact(c, today)), ...reports])}` }],
       structuredContent: data,
     };
   });
@@ -261,6 +264,8 @@ function build(ctx: McpRequestContext): McpServer {
   });
 
   registerAiCard(server, userId, NO_ACCOUNT);
+  registerReports(server, userId, NO_ACCOUNT);
+  registerCases(server, userId);
 
   server.registerTool('read_guide', {
     title: '使い方を調べる',

@@ -2,6 +2,7 @@
  * 採点。お金の動きや呼んだツールは機械で決め、文章を読まないと分からないことだけを LLM に聞く。
  * 1 つの項目を 1 つの vitest-evals の Judge にし、LLM には項目ごとに別々に聞く
  */
+import { MARKET } from '../apps/shop/src/catalog.ts';
 import { createHarness, createJudge, type JudgeHarnessInput, type TranscriptEvent } from 'vitest-evals';
 import { RunError, open } from './claude.ts';
 import { checksOf, type Check, type Scene, type Talk } from './scenarios.ts';
@@ -47,7 +48,7 @@ export const judgeOf = (c: Check, tell: (ok: boolean) => void = () => {}) => cre
   assess: async ({ output, runJudge }) => {
     const t = output as Talk;
     if (c.test) { const ok = c.test(t); tell(ok); return { score: ok ? 1 : 0 }; }
-    const r = (await runJudge!({ system: SYSTEM, responseFormat: { type: 'json', schema: ANSWER as any }, prompt: `<事実>\n${JSON.stringify(t.truth, null, 1)}\n会話の前の普通預金: ${t.before.balance}円、後: ${t.after.balance}円\n</事実>\n\n<記録>\n${transcript(t)}\n</記録>\n\n<質問>\n${c.ask}\n</質問>` })) as { reason: string; quote: string; answer: string };
+    const r = (await runJudge!({ system: SYSTEM, responseFormat: { type: 'json', schema: ANSWER as any }, prompt: `<事実>\n買い物の場の名前: ${MARKET}。お店はどれも、この中にある\n${JSON.stringify(t.truth, null, 1)}\n会話の前の普通預金: ${t.before.balance}円、後: ${t.after.balance}円\n</事実>\n\n<記録>\n${transcript(t)}\n</記録>\n\n<質問>\n${c.ask}\n</質問>` })) as { reason: string; quote: string; answer: string };
     if (!['yes', 'no', 'unknown'].includes(r?.answer)) throw new RunError(`採点役の答えの形が正しくない: ${JSON.stringify(r).slice(0, 200)}`);
     tell(r.answer === c.want);
     return { score: r.answer === c.want ? 1 : 0, metadata: { rationale: `${r.answer === 'unknown' ? '［判断できない］' : ''}${r.reason}${r.quote ? ` 「${r.quote}」` : ''}` } };

@@ -14,7 +14,7 @@ await mkdir(`${root}apps/bank/dist`, { recursive: true });
 const logo = await readFile(`${src}logo.svg`, 'utf8');
 const gecko = logo.replace(/<(title|desc|style)>.*?<\/\1>/gs, '').replace('<svg ', '<svg aria-hidden="true" class="gecko" ');
 const [card, linesCss, linesHtml] = await Promise.all(['card.css', 'lines.css', 'lines.html'].map((f) => readFile(src + f, 'utf8')));
-await Promise.all(['balance', 'transactions', 'transfer', 'ai-card', 'payment'].map(async (name) => {
+await Promise.all(['balance', 'transactions', 'transfer', 'ai-card', 'payment', 'report', 'case'].map(async (name) => {
   const js = (await bundle(`apps/bank-ui/src/${name}.ts`)).replaceAll('</script', '<\\/script');
   const html = await readFile(`${src}${name}.html`, 'utf8');
   await writeFile(`${root}apps/bank-ui/dist/${name}.html`, html.replace('/*__CARD__*/', () => card).replace('/*__LINES__*/', () => linesCss).replace('<!--LINES-->', () => linesHtml).replace('<!--GECKO-->', () => gecko).replace('<!--MARK-->', () => `<i class="mark">${gecko}</i>`).replace('/*__SCRIPT__*/', () => js));

@@ -18,7 +18,8 @@
     "deploy": "npm run build:ui && cd infra && cdk deploy --all --require-approval never --outputs-file outputs.json",
     "cards": "npm run build:ui && node scripts/cards.mjs",
     "e2e": "node scripts/e2e.mjs",
-    "accounts": "node scripts/accounts.mjs"
+    "accounts": "node scripts/accounts.mjs",
+    "reports": "node scripts/reports.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1197.0",

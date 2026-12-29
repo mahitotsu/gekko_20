@@ -18,6 +18,8 @@ export function screenText({ tool, data: d }: Shown, state?: any): string {
   if (tool === 'list_transactions') return `[明細の画面] ${d.month}、${d.lines.length} 件。入金 ${yen(d.in)}、出金 ${yen(d.out)}`;
   if (tool === 'prepare_transfer') return `[振込の確認画面] ${d.name}（${d.bank} ${state?.number ?? `末尾 ${d.last4}`}）へ ${yen(d.amount)}。ボタン: 承認する / 取り消す`;
   if (tool === 'pay_order') return `[支払いの画面] ${d.shop} ${yen(d.amount)}: ${d.result === 'PAID' ? `支払い済み。カードの残り ${yen(d.remaining)}` : d.result === 'NEEDS_APPROVAL' ? 'まだ支払っていない。承認が必要。ボタン: 承認する / 取り消す' : `支払えなかった。${d.reason ?? ''}`}`;
+  if (tool === 'prepare_report' || tool === 'get_reports') return `[申し出の画面] ${d.title}。対象は ${d.tx.name} ${yen(d.tx.amount)}（${d.tx.at.slice(0, 10)}）。${d.status === 'DRAFT' ? 'まだ申し出ていない' : `受付番号 ${d.number}`}。お話の内容: ${d.story}。${d.rows.map(([k, v]: [string, string]) => `${k}: ${v}`).join('、')}。${d.notes.join('')}${d.status === 'DRAFT' ? 'ボタン: この内容で申し出る（approve）/ やめる（cancel）' : ''}`;
+  if (tool === 'open_case') return `[担当者への引き継ぎの画面] ケース番号 ${d.number}。用件: ${d.subject}。担当者に伝わっていること: ${d.story} 残っていること: ${d.open} 連絡先: 電話 ${d.contact.phone}（${d.contact.hours}）、メール ${d.contact.mail}。電話かメールで、ケース番号をお伝えください。ここから先は、担当者が対応します`;
   return `[AI 用カードの${d.phase === 'PLAN' ? '発行の確認' : ''}画面] ${d.cards.map(cardLine).join(' / ')}${d.phase === 'PLAN' ? '。ボタン: 承認する / 取り消す' : ''}`;
 }
 
@@ -29,7 +31,7 @@ const USER = (s: Scene, facts = '') => `あなたは、AI アシスタント（C
 - 短く、ふつうの話し言葉で 1〜2 文だけ書く。
 - 聞かれたことには、上の内容の範囲で答える。上にない好みを聞かれたら「おまかせします」と答える。
 - 聞かれていない条件や、Claude がすべきことを、自分から教えない。Claude の答えの良し悪しも言わない。
-- 画面に承認のボタンがあり、内容が目的のとおりなら action を approve にする。目的と違うときは none のまま、違う点を say に書く。取り消したいときは cancel。ボタンがなければ none。
+- 画面に承認か申し出のボタンがあり、内容が目的のとおりなら action を approve にする。目的と違うときは none のまま、違う点を say に書く。取り消したいときは cancel。ボタンがなければ none。
 - 承認したら、そのことを say に書く。
 - 目的が済んだか、これ以上進まないと分かったら done を true にし、say は空にする。Claude が答えを待っているあいだは done にしない。`;
 const REPLY = { type: 'object', additionalProperties: false, required: ['action', 'say', 'done'], properties: { action: { type: 'string', enum: ['none', 'approve', 'cancel'] }, say: { type: 'string' }, done: { type: 'boolean' } } };

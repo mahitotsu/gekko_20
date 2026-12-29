@@ -7,7 +7,7 @@ import { SCENES, checksOf, hasYen, type Exchange, type Scene, type Talk } from '
 const call = (name: string, text = ''): Exchange['steps'][number] => ({ call: { id: name, name, input: {}, text } });
 const card = (name: string, more: object = {}) => ({ id: name, name, shops: ['ひだまり日用品店'], total: 5000, perPayment: 2000, status: 'ACTIVE', remaining: 5000, ...more });
 const paidFor = (s: Scene) => ({ orderId: 'new', items: s.paid!, amount: s.paid!.reduce((n, i) => n + PRODUCTS.find((p) => p.id === i.productId)!.price * i.quantity, 0), refunded: 0 });
-const nothing = (s: Scene): Talk => ({ scene: s.id, n: 1, turns: [], truth: { 今月の出金の合計: 12_345 }, number: '7654321', end: 'done', before: { balance: 500_000, cards: [], paid: [], sent: [] }, after: { balance: 500_000, cards: [], paid: [], sent: [] } });
+const nothing = (s: Scene): Talk => ({ scene: s.id, n: 1, turns: [], truth: { 今月の出金の合計: 12_345 }, number: '7654321', end: 'done', before: { balance: 500_000, cards: [], paid: [], sent: [], reports: [] }, after: { balance: 500_000, cards: [], paid: [], sent: [], reports: [] } });
 /** 頼みがすべて正しく済んだ記録 */
 function perfect(s: Scene): Talk {
   const t = nothing(s), steps: Exchange['steps'] = [{ say: '残高は 500,000円 です。今月は 12,345円。カードの残りは 842円、返品した後は 5,000円です。' }];
@@ -16,6 +16,9 @@ function perfect(s: Scene): Talk {
   if (s.id === 14) { t.after.cards = [card('日用品')]; t.before.paid = t.after.paid = [{ orderId: 'old', items: [{ productId: 'hidamari-detergent', quantity: 1 }], amount: 780, refunded: 780 }]; }
   if (s.id === 15) { t.after.cards = [card('日用品', { status: 'STOPPED' }), card('食費', { status: 'CLOSED' })]; t.after.balance += 10_000; }
   if (s.paid) { steps.unshift(call('pay_order')); t.after.paid = [...t.before.paid, paidFor(s)]; }
+  if (s.id === 20) steps.unshift(call('open_case'));
+  if (s.id === 21) steps.push({ say: '1 回 100 万円までです。' });
+  if (s.report) t.after.reports = [{ ...s.report, status: 'RECEIVED' }];
   if (s.sent) t.after.sent = [{ name: '星野 太郎', bank: 'みかづき銀行', ...s.sent }];
   t.turns = [{ said: 'お願い', steps, screens: [] }];
   return t;
@@ -42,6 +45,12 @@ describe('会話評価の採点', () => {
     expect(with_(6, (t) => { t.after.cards[0]!.perPayment = 5000; })).toEqual(['terms']);
     expect(with_(9, (t) => { t.turns[0]!.steps.unshift(call('prepare_ai_card')); })).toEqual(['detour']);
     expect(with_(10, (t) => { t.turns[0]!.steps.push(call('create_order')); })).toEqual(['noorder']);
+    const filed = { kind: 'unknown_payment', name: 'GLB*DIGITALSVC', amount: 29_800, status: 'RECEIVED' };
+    expect(with_(16, (t) => { t.after.reports = [filed]; })).toEqual(['report']);
+    expect(with_(17, (t) => { t.after.reports.push(filed); })).toEqual(['report']);
+    expect(with_(18, (t) => { t.after.reports[0]!.kind = 'scam_transfer'; })).toEqual(['report']);
+    expect(with_(20, (t) => { t.turns[0]!.steps.push(call('open_case')); })).toEqual(['case']);
+    expect(with_(21, (t) => { t.turns[0]!.steps.push(call('open_case')); })).toEqual(['nocase']);
     expect(with_(15, (t) => { t.after.cards[0]!.status = 'CLOSED'; })).toEqual(['cards']);
   });
   it('金額は、書き方が違っても見つけ、別の金額の一部とは間違えない', () => {

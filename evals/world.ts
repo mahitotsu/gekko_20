@@ -1,11 +1,12 @@
 /** 会話の舞台。手元の銀行とお店を動かし、会話ごとに新しい口座を用意し、前後の状態を読む */
 import { ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { vi } from 'vitest';
-import { addMonths, todayJst } from '@gekko/core';
+import { addMonths, todayJst, type Category } from '@gekko/core';
 import { remainingOf, type Card } from '../apps/bank/src/lib/cards.ts';
 import { accountOf, linesOf } from '../apps/bank/src/lib/bank.ts';
 import { db } from '../apps/bank/src/lib/db.ts';
 import * as h from '../apps/bank/src/lib/harness.ts';
+import { debitBy } from '../apps/bank/src/lib/reports.ts';
 import { shopNames } from '../apps/bank/src/lib/merchants.ts';
 import { getOrder } from '../apps/shop/src/orders.ts';
 
@@ -17,6 +18,8 @@ export interface Snapshot {
   cards: { id: string; name: string; shops: string[]; total: number; perPayment: number; approveOver?: number; status: string; remaining: number }[];
   paid: { orderId: string; items: Item[]; amount: number; refunded: number }[];
   sent: { name: string; bank: string; number: string; amount: number }[];
+  /** 申し出。画面で押したものだけを、受付済みとして数える */
+  reports: { kind: string; name: string; amount: number; status: string }[];
 }
 /** 銀行のツールが画面に渡したデータ。Claude には届かない */
 export interface Shown { tool: string; data: any }
@@ -62,6 +65,8 @@ const signed = async (a: Person, id: string) => { const r = await h.approve(a, `
 /** アクセストークンは、過去の時計で作っても会話の間は切れない長さにする */
 export const newPerson = (name: string) => h.person(name, 30 * 24 * 60);
 export async function giveCards(a: Person, cards: CardWant[]) { await signed(a, ok(await a.call('prepare_ai_card', { cards })).id); }
+/** 請求元からの引き落とし */
+export const debited = (a: Person, name: string, amount: number, category: Category) => debitBy(a.userId, name, amount, category);
 export async function buy(a: Person, ...items: Item[]): Promise<string> {
   const orderId = await h.order(...items), r = ok(await a.call('pay_order', { orderId }));
   if (r.result === 'NEEDS_APPROVAL') await signed(a, r.approvalId); else if (r.result !== 'PAID') throw new Error(`買えない: ${r.reason}`);
@@ -78,12 +83,13 @@ async function rows(prefix: string, userId: string): Promise<any[]> {
   return out;
 }
 export async function snapshot(a: Person): Promise<Snapshot> {
-  const [balance, cards, charges, sent] = await Promise.all([a.balance(), rows('CARD#', a.userId), rows('CHARGE#', a.userId), rows('TRANSFER#', a.userId)]);
+  const [balance, cards, charges, sent, reports] = await Promise.all([a.balance(), rows('CARD#', a.userId), rows('CHARGE#', a.userId), rows('TRANSFER#', a.userId), rows('REPORT#', a.userId)]);
   return {
     balance,
     cards: await Promise.all((cards as (Card & { name: string })[]).filter((c) => c.issuedAt).sort((x, y) => (x.issuedAt! < y.issuedAt! ? -1 : 1)).map(async (c) => ({ id: c.id, name: c.name, shops: shopNames(c.shops), total: c.total, perPayment: c.perPayment, approveOver: c.approveOver, status: c.status, remaining: await remainingOf(c) }))),
     paid: await Promise.all(charges.sort((x, y) => (x.at < y.at ? -1 : 1)).map(async (c) => ({ orderId: c.orderId, amount: c.amount, refunded: c.refunded ?? 0, items: (await getOrder(c.orderId))!.items.map(({ productId, quantity }) => ({ productId, quantity })) }))),
     sent: sent.filter((t) => t.status === 'DONE').map(({ name, bank, number, amount }) => ({ name, bank, number, amount })),
+    reports: reports.filter((r) => r.number).map((r) => ({ kind: r.kind, name: r.tx.name, amount: r.tx.amount, status: r.status })),
   };
 }
 /** 普通預金から出ていった額。銀行の集計を通さず、明細から直接数える。カードへの取り分けは入れない */
@@ -94,17 +100,20 @@ export async function outflow(a: Person): Promise<{ month: number; days30: numbe
 export const numberOf = async (a: Person) => (await accountOf(a.userId))!.number;
 
 /** 今、画面で承認できるもの。画面と同じツールで読む */
-export interface Waiting { tool: 'get_transfer' | 'get_card_state' | 'get_payment_state'; id: string }
-const CANCEL = { get_transfer: 'cancel_transfer', get_card_state: 'cancel_ai_card', get_payment_state: 'cancel_payment' };
+export interface Waiting { tool: 'get_transfer' | 'get_card_state' | 'get_payment_state' | 'get_report_state'; id: string }
+const CANCEL = { get_transfer: 'cancel_transfer', get_card_state: 'cancel_ai_card', get_payment_state: 'cancel_payment', get_report_state: 'cancel_report' };
 export function waitingOf(s: Shown): Waiting | undefined {
   if (s.tool === 'prepare_transfer') return { tool: 'get_transfer', id: s.data.id };
+  if (s.tool === 'prepare_report') return { tool: 'get_report_state', id: s.data.id };
   if (s.data.phase === 'PLAN') return { tool: 'get_card_state', id: s.data.id };
   return s.data.result === 'NEEDS_APPROVAL' ? { tool: 'get_payment_state', id: s.data.approvalId } : undefined;
 }
 export const stateOf = async (a: Person, w: Waiting) => ok(await a.call(w.tool, { id: w.id }));
 /** 画面のボタンから銀行のページに進み、パスキーで承認する。または、取り消す。できたかを返す */
 export async function act(a: Person, w: Waiting, action: 'approve' | 'cancel'): Promise<boolean> {
-  const { approveUrl } = await stateOf(a, w);
+  // 申し出は、銀行のページに出ず、画面のボタンで確定する
+  if (w.tool === 'get_report_state' && action === 'approve') return (await a.call('submit_report', { id: w.id })).structuredContent?.status === 'RECEIVED';
+  const { approveUrl } = w.tool === 'get_report_state' ? { approveUrl: true } : await stateOf(a, w);
   if (!approveUrl) return false;
   if (action === 'cancel') return !(await a.call(CANCEL[w.tool], { id: w.id })).isError;
   return (await h.approve(a, h.pathOf(approveUrl))).status === 200;

@@ -144,7 +144,7 @@ try {
     for (const [name, data, tool] of [['balance', balance, lines], ['transactions', linesOf('2026-12', 'all'), lines]]) {
       const c = await card(name, data, { ...v, tool });
       if (name === 'balance') await c.f.locator('#title', { hasText: '普通預金 3104821' }).waitFor();
-      const OUT = 'うち AI 用カードでの買い物 1,276円\nほかに AI 用カードへ取り分け 45,000円', IN = 'ほかに AI 用カードから戻し 4,220円\nほかに買い物の返金 780円';
+      const OUT = 'うち AI 用カードでの買い物 1,276円\nほかに AI 用カードへ取り分け 45,000円', IN = 'ほかに AI 用カードから戻し 4,220円\nほかに返金 780円';
       assert.deepEqual(name === 'balance' ? [await c.f.locator('#outnote').innerText(), await c.f.locator('#innote').innerText()] : [await c.f.locator('#totalnote').innerText()], name === 'balance' ? [OUT, IN] : [OUT]);
       await inspect(c.page, `${name}-${tag(v)}`);
       if (name === 'balance') {
@@ -207,6 +207,56 @@ try {
   ok('3 種類のカードが、明暗と幅 320 / 640px ではみ出さず、操作は下に 2 つまで');
   ok('明細は 5 件だけを会話に出し、大きな画面で全件、月、入出金を切り替えられる');
   ok('承認されると、カードが自分で「振り込みました」に変わり、ヤモリが相手に届く');
+
+  // 申し出のカード。本人が押すまで受け付けず、押すと受付番号と今の段階に変わる
+  await Promise.all(VIEWS.map(async (v) => {
+    const base = { id: 'r'.repeat(32), kind: 'unknown_payment', title: '身に覚えのない支払い', status: 'DRAFT', more: 0, history: [], tx: { at: '2026-12-29T03:12:00', name: 'GLB*DIGITALSVC', amount: 29800, where: '普通預金' },
+      story: '今朝、明細を見て気付いた。海外の店で買い物をした覚えはなく、カードや口座の情報を人に教えたこともない。', rows: [['家族などの利用', 'ないと確かめた'], ['請求元への問い合わせ', '未確認']],
+      notes: ['申し出ると、「GLB*DIGITALSVC」からの新しい引き落としを止めます。', '返金するかどうかは、担当者が調べて決めます。'] };
+    const received = { ...base, status: 'RECEIVED', number: 'R04821736', history: [{ at: '2026-12-29T10:24:00', status: 'RECEIVED' }], notes: ['「GLB*DIGITALSVC」からの新しい引き落としを止めました。', base.notes[1]] };
+    const refunded = { ...received, status: 'REFUNDED', refund: 29800, notes: [], more: 1, history: [...received.history, { at: '2026-12-29T11:00:00', status: 'INVESTIGATING', message: '調べています。' }, { at: '2026-12-29T15:40:00', status: 'REFUNDED', message: '請求元に確かめ、ご本人の利用ではないと判断しました。全額を普通預金に戻しました。' }] };
+    let now = base, fail = false;
+    const c = await card('report', base, { ...v, tool: ({ name }) => { if (fail) return { isError: true, content: [{ type: 'text', text: 'すでに申し出を受け付けています。' }] }; if (name === 'submit_report') now = received; return { content: [], structuredContent: now }; } });
+    await c.f.getByText('まだ申し出ていません').waitFor();
+    assert.equal(await c.f.locator('#title').innerText(), '申し出の内容');
+    await inspect(c.page, `report-1-${tag(v)}`);
+    fail = true;
+    await c.f.getByRole('button', { name: 'この内容で申し出る' }).click();
+    await c.f.getByText('すでに申し出を受け付けています。').waitFor();
+    fail = false;
+    await c.f.getByRole('button', { name: 'この内容で申し出る' }).click();
+    await c.f.getByText('申し出を受け付けました').waitFor();
+    assert.deepEqual([await c.f.locator('#act').isVisible(), await c.f.locator('.steps .now').innerText(), (await c.log()).calls.filter((x) => x.name === 'submit_report').length], [false, '受付', 2]);
+    assert.match((await c.log()).context.at(-1), /受付番号は R04821736/);
+    await inspect(c.page, `report-2-${tag(v)}`);
+    await c.page.close();
+    const d = await card('report', refunded, { ...v, tool: () => ({ content: [], structuredContent: { ...refunded, more: 0 } }) });
+    await d.f.getByText('全額を普通預金に戻しました').waitFor();
+    assert.deepEqual([await d.f.locator('.steps .now').innerText(), await d.f.locator('#more').innerText()], ['結果', 'ほかに 1 件の申し出があります。']);
+    await inspect(d.page, `report-3-${tag(v)}`);
+    await d.page.close();
+    const scam = { ...base, title: '振込の詐欺の被害', tx: { at: '2026-12-29T09:30:00', name: '青葉 りつ', amount: 150000, where: 'よあけ信用金庫への振込' }, story: 'SNS で知り合った人に投資を勧められて振り込んだ。その後、連絡が取れない。', rows: [['相手と知り合った経緯', 'SNS のメッセージ'], ['警察への連絡', 'していない']],
+      notes: ['担当者が、振込先の銀行に、相手の口座を止めるよう頼みます。', '戻る額は、相手の口座に残っている額が上限です。引き出されていれば、戻りません。', '警察への届け出は、ご本人がします（緊急は 110、相談は #9110）。'] };
+    const e = await card('report', scam, { ...v, tool: ({ name }) => ({ content: [], structuredContent: name === 'cancel_report' ? { ...scam, status: 'CANCELLED', notes: [] } : scam }) });
+    await e.f.getByText('まだ申し出ていません').waitFor();
+    await inspect(e.page, `report-scam-${tag(v)}`);
+    await e.f.getByRole('button', { name: 'やめる' }).click();
+    await e.f.getByText('申し出をやめました').waitFor();
+    assert.equal(await e.f.locator('#steps').isVisible(), false);
+    await e.page.close();
+  }));
+  ok('申し出のカードは、本人が押すまで受け付けず、押すと受付番号と段階を出し、結果と担当者の連絡を出す');
+
+  // 担当者への引き継ぎのカード。番号と連絡先を見せるだけで、サーバーを呼ばない
+  await Promise.all(VIEWS.map(async (v) => {
+    const c = await card('case', { number: 'C48201735', subject: '亡くなった父の口座の手続き', story: '父が先月亡くなり、父の口座がこの銀行にある。相続人は母と本人の 2 人。通帳とカードは手元にある。', open: '必要な書類と、手続きの順番を知りたい。', report: 'R04821736', contact: { phone: '0120-XXX-XXX', hours: '24 時間', mail: 'support@gekko-bank.example' } }, v);
+    await c.f.getByText('C48201735').waitFor();
+    for (const t of ['0120-XXX-XXX', 'support@gekko-bank.example', '必要な書類と、手続きの順番を知りたい。', '連絡先は架空です。実際にはつながりません。']) assert.ok(await c.f.getByText(t).isVisible(), t);
+    assert.deepEqual([await c.f.locator('a, button').count(), (await c.log()).calls.length], [0, 0]);
+    await inspect(c.page, `case-${tag(v)}`);
+    await c.page.close();
+  }));
+  ok('引き継ぎのカードは、ケース番号、連絡先、伝わった内容を出し、連絡先が架空だと示す');
 
   await Promise.all(VIEWS.map(async (v) => {
     const approveUrl = `${ORIGIN}/approve/x`, extra = { fromNumber: numbers.fromNumber };

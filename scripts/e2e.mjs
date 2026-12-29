@@ -144,13 +144,13 @@ try {
     const l = await rpc(MCP, token, 'tools/list', {}, v);
     assert.equal(l.status, 200, JSON.stringify(l.body));
     const tools = Object.fromEntries(l.body.result.tools.map((t) => [t.name, t]));
-    assert.deepEqual(Object.keys(tools).sort(), ['ask_ai_card', 'ask_transfer', 'cancel_ai_card', 'cancel_payment', 'cancel_transfer', 'change_card', 'close_ai_card', 'find_payees', 'get_account_number', 'get_ai_card', 'get_balance', 'get_card_state', 'get_payment_state', 'get_transfer', 'list_transactions', 'pay_order', 'prepare_ai_card', 'prepare_card_resume', 'prepare_transfer', 'read_guide', 'read_transactions', 'stop_ai_card']);
-    for (const n of ['read_guide', 'read_transactions', 'find_payees', 'ask_transfer', 'ask_ai_card', 'stop_ai_card', 'close_ai_card']) assert.equal(tools[n]._meta?.ui, undefined);
-    for (const n of ['get_transfer', 'cancel_transfer', 'get_account_number', 'get_card_state', 'cancel_ai_card', 'prepare_card_resume', 'change_card', 'get_payment_state', 'cancel_payment']) assert.deepEqual(tools[n]._meta.ui.visibility, ['app']);
+    assert.deepEqual(Object.keys(tools).sort(), ['ask_ai_card', 'ask_transfer', 'cancel_ai_card', 'cancel_payment', 'cancel_report', 'cancel_transfer', 'change_card', 'close_ai_card', 'find_payees', 'get_account_number', 'get_ai_card', 'get_balance', 'get_card_state', 'get_payment_state', 'get_report_state', 'get_reports', 'get_transfer', 'list_transactions', 'look_up_transaction', 'open_case', 'pay_order', 'prepare_ai_card', 'prepare_card_resume', 'prepare_report', 'prepare_transfer', 'read_guide', 'read_transactions', 'stop_ai_card', 'submit_report', 'withdraw_report']);
+    for (const n of ['read_guide', 'read_transactions', 'find_payees', 'ask_transfer', 'ask_ai_card', 'stop_ai_card', 'close_ai_card', 'look_up_transaction', 'withdraw_report']) assert.equal(tools[n]._meta?.ui, undefined);
+    for (const n of ['get_transfer', 'cancel_transfer', 'get_account_number', 'get_card_state', 'cancel_ai_card', 'prepare_card_resume', 'change_card', 'get_payment_state', 'cancel_payment', 'get_report_state', 'submit_report', 'cancel_report']) assert.deepEqual(tools[n]._meta.ui.visibility, ['app']);
     assert.equal(tools.prepare_transfer.annotations.readOnlyHint, false);
     assert.match(tools.prepare_transfer.description, /予約や日付の指定はできない/);
     let size = 0;
-    for (const [name, file] of [['get_balance', 'balance'], ['list_transactions', 'transactions'], ['prepare_transfer', 'transfer'], ['prepare_ai_card', 'ai-card'], ['pay_order', 'payment']]) {
+    for (const [name, file] of [['get_balance', 'balance'], ['list_transactions', 'transactions'], ['prepare_transfer', 'transfer'], ['prepare_ai_card', 'ai-card'], ['pay_order', 'payment'], ['prepare_report', 'report'], ['open_case', 'case']]) {
       const uri = tools[name]._meta.ui.resourceUri;
       assert.match(uri, new RegExp(`^ui://gekko/${file}\\.[0-9a-f]{10}\\.html$`));
       const page = (await rpc(MCP, token, 'resources/read', { uri }, v)).body.result?.contents[0];
@@ -161,7 +161,7 @@ try {
       assert.equal((await rpc(MCP, token, 'resources/read', { uri: `ui://gekko/${file}.html` }, v)).body.result?.contents[0].text, page.text);
       size += page.text.length;
     }
-    ok(`MCP ${v}: ツール名、_meta.ui、画面が欠けずに届く`, `画面 5 種類、${size} 文字`);
+    ok(`MCP ${v}: ツール名、_meta.ui、画面が欠けずに届く`, `画面 7 種類、${size} 文字`);
   }
   const d = await rpc(MCP, token, 'server/discover', {}, '2026-07-28');
   assert.ok(d.body.result?.supportedVersions.includes('2026-07-28'), JSON.stringify(d.body));
@@ -493,6 +493,35 @@ try {
   assert.match((await call(token, 'read_guide', {})).content[0].text, /ai_card: AI 用カード/);
   assert.match((await call(token, 'read_guide', { topic: 'ai_card' })).content[0].text, /最大 5 枚/);
   ok('使った額は、解約したカードの買い物を含み、取り分けと戻しを含まない。使い方の説明が返る');
+
+  // 困ったときの申し出。調べる → 用意 → 画面で確定 → 担当者の対応 → 結果
+  process.env.BANK_TABLE = TABLE; process.env.AWS_REGION = 'ap-northeast-1';
+  const { answerReport, debitBy } = await import('../apps/bank/src/lib/reports.ts');
+  const BILLER = 'GLB*DIGITALSVC', me = sub(token);
+  assert.equal(await debitBy(me, BILLER, 29800, 'その他'), true);
+  const found = (await call(token, 'look_up_transaction', { amount: 29800 })).content[0].text;
+  assert.match(found, /銀行に登録されていない/);
+  const drafted = await call(token, 'prepare_report', { transactionId: found.match(/tx-\w+/)[0], kind: 'unknown_payment', story: 'e2e の申し出' });
+  assert.equal(drafted.structuredContent.status, 'DRAFT', JSON.stringify(drafted));
+  const reportId = { id: drafted.structuredContent.id };
+  assert.equal((await call(tokenT, 'submit_report', reportId)).isError, true);
+  const filed = (await call(token, 'submit_report', reportId)).structuredContent;
+  assert.match(filed.number, /^R\d{8}$/);
+  assert.equal(await debitBy(me, BILLER, 100, 'その他'), false);
+  const poor = (await call(token, 'get_balance', {})).structuredContent.balance;
+  await answerReport(filed.number, 'INVESTIGATING', '調べています。');
+  await answerReport(filed.number, 'REFUNDED', '返金しました。');
+  const answered = await call(token, 'get_reports', {});
+  assert.match(answered.content[0].text, /返金しました。/);
+  assert.equal(answered.structuredContent.status, 'REFUNDED');
+  const rich = await call(token, 'get_balance', {});
+  assert.equal(rich.structuredContent.balance, poor + 29800);
+  assert.match(rich.content[0].text, new RegExp(`受付番号 ${filed.number}.*結果が出ている`));
+  const handed = await call(token, 'open_case', { subject: 'e2e の引き継ぎ', story: 'e2e の話', open: 'e2e の残り', reportNumber: filed.number });
+  assert.match(handed.structuredContent.number, /^C\d{8}$/, JSON.stringify(handed));
+  assert.equal(handed.structuredContent.report, filed.number);
+  assert.equal((await call(tokenT, 'open_case', { subject: 'x', story: 'x', open: 'x', reportNumber: filed.number })).isError, true);
+  ok('申し出: 本人が画面で確定するまで受け付けず、請求元を止め、担当者の返金と連絡が会話に届く。引き継ぎは、ケース番号と連絡先を返す');
 
   // 7. 段階 0 でパスキーだけを登録した人。この試験で作った口座の記録を消して、同じ状態を作る
   await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `USER#${sub(tokenT)}`, sk: 'ACCOUNT' } }));

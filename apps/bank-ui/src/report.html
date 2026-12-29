@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width,initial-scale=1"><title>申し出</title><style>
+/*__CARD__*/
+#still{margin:.5rem 0 0;color:var(--accent);font-weight:600}.name{margin-top:.5rem;font-size:1.125rem;font-weight:600;line-height:1.35;overflow-wrap:anywhere}.big+.soft{margin-top:.125rem}
+/* 受付、調査、結果のどこまで進んだか。色だけに頼らず、今の段階を太字にする */
+.steps{display:flex;gap:.375rem;margin:.875rem 0 0;padding:0;list-style:none}.steps li{flex:1;padding-top:.375rem;border-top:4px solid var(--rule);color:var(--soft);font-size:.75rem}.steps .on{border-color:var(--accent)}.steps .now{color:var(--ink);font-weight:600}
+#reply{margin-top:.875rem;padding:.625rem .75rem;border-left:4px solid var(--accent);overflow-wrap:anywhere}#reply p{margin:.125rem 0 0;white-space:pre-wrap}
+#story{margin:.75rem 0 0;padding-top:.75rem;border-top:1px solid var(--rule);overflow-wrap:anywhere;white-space:pre-wrap}#story:before{content:'お話の内容';display:block;color:var(--soft);font-size:.75rem}#story+dl{margin-top:.5rem;padding-top:0;border:0}
+#notes{margin:.75rem 0 0;padding:.75rem 0 0 1.1rem;border-top:1px solid var(--rule)}#notes li+li{margin-top:.25rem}#more{margin:.75rem 0 0}
+</style></head><body>
+<div class="head"><h1 id="title">申し出</h1><span class="soft bank"><!--MARK-->ゲッコー銀行（ダミー）</span></div>
+<div id="wait" class="wait" aria-hidden="true"></div>
+<div id="body" hidden><p id="still" hidden>まだ申し出ていません</p><ol class="steps" id="steps" hidden><li>受付</li><li>調査</li><li>結果</li></ol>
+<div id="reply" role="status" hidden><span class="soft" id="from"></span><p id="message"></p></div>
+<div class="name" id="name"></div><div class="big" id="amount"></div><div class="soft" id="where"></div>
+<dl id="facts"></dl><p id="story"></p><dl id="rows"></dl><ul id="notes"></ul><p id="more" class="soft" hidden></p>
+<div class="act" id="act" hidden><button id="main">この内容で申し出る</button><button id="second" class="sub">やめる</button></div></div><p id="error" role="alert"></p>
+<script>/*__SCRIPT__*/</script></body></html>

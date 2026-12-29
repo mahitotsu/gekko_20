@@ -17,14 +17,15 @@ import { ORDER_ID, merchantUrl, verifyMerchant, type Merchant } from './merchant
 const TOKEN_TTL = 120;
 const T = () => env('BANK_TABLE');
 const tokenKey = (token: string) => ({ pk: `PAY#${createHash('sha256').update(token).digest('hex')}`, sk: 'META' });
-const chargeKey = (shop: string, orderId: string) => ({ pk: `CHARGE#${shop}#${orderId}`, sk: 'META' });
+export const chargeKey = (shop: string, orderId: string) => ({ pk: `CHARGE#${shop}#${orderId}`, sk: 'META' });
+export const readCharge = (shop: string, orderId: string) => read<Charge>(chargeKey(shop, orderId));
 const checkKey = (id: string) => ({ pk: `CHECK#${id}`, sk: 'META' });
 const refundKey = (shop: string, refundId: string) => ({ pk: `REFUND#${shop}#${refundId}`, sk: 'META' });
 
 interface Token { userId: string; cardId: string; shop: string; orderId: string; amount: number; status: 'ISSUED' | 'USED' | 'REVOKED'; expiresAt: number;
   /** 本人の承認が要る支払いで、その承認の手続き */
   approvalId?: string }
-interface Charge { userId: string; cardId: string; shop: string; orderId: string; amount: number; refunded: number; at: string;
+export interface Charge { userId: string; cardId: string; shop: string; orderId: string; amount: number; refunded: number; at: string;
   /** 取引番号。番号を付け始める前の引き落としにはない */
   number?: string;
   approvalId?: string }

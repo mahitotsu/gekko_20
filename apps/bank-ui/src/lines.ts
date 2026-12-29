@@ -10,7 +10,7 @@ export interface Totals { in: number; out: number; cardSpent: number; refunded: 
 const note = (parts: [string, number][]) => parts.filter(([, n]) => n).map(([label, n]) => `${label} ${money(n)}`).join('\n');
 /** 出金の合計の下に添える文。1 項目 1 行。当てはまるものがなければ空 */
 export const outNote = (t: Totals) => note([['うち AI 用カードでの買い物', t.cardSpent], ['ほかに AI 用カードへ取り分け', t.setAside]]);
-export const inNote = (t: Totals) => note([['ほかに AI 用カードから戻し', t.returned], ['ほかに買い物の返金', t.refunded]]);
+export const inNote = (t: Totals) => note([['ほかに AI 用カードから戻し', t.returned], ['ほかに返金', t.refunded]]);
 export interface Lines extends Totals {
   last4: string; month: string; months: string[]; direction: Direction; lines: Line[]; categories: { category: string; amount: number }[];
 }
