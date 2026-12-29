@@ -1,6 +1,5 @@
 /** 公開する Lambda の入り口を、手元で通しで動かす。MCP の呼び出し → 承認ページ（本物の形式のパスキーの署名）→ お店 → 支払い */
 import { createHash, generateKeyPairSync, randomBytes, sign as signBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { CreateTableCommand } from '@aws-sdk/client-dynamodb';
@@ -10,7 +9,7 @@ import { savePasskey } from './auth/store.ts';
 import { accountOf, balanceOf, openAccount } from './lib/bank.ts';
 import { db } from './lib/db.ts';
 import type { UrlEvent, UrlResult } from './lib/lambda-http.ts';
-import { NOTE } from './pages/views.ts';
+import { noteFor } from './pages/views.ts';
 import { createTestTable } from './lib/testing.ts';
 
 type Handler = (e: UrlEvent) => Promise<UrlResult>;
@@ -91,7 +90,7 @@ const pathOf = (url: string) => new URL(url).pathname;
 type Person = Awaited<ReturnType<typeof person>>;
 const approve = async (by: Person, path: string) => visit('POST', `${path}/verify`, by.signature((await visit('POST', `${path}/options`, {})).json().challenge));
 const order = async (...items: { productId: string; quantity: number }[]) => said(await rpc(shop, '/mcp', { name: 'create_order', arguments: { items } })).match(/order-[\w-]+/)![0];
-const WANT = { total: 5000, perPayment: 2000, shops: ['ひだまり日用品店'], days: 7 };
+const WANT = { cards: [{ total: 5000, perPayment: 2000, shops: ['ひだまり日用品店'], days: 7 }] };
 
 describe('入り口から通しで', () => {
   it('発行を 1 回承認すると、以後は銀行のページに出ずに買え、外れた支払いは断る。停止の解除には承認が要る', async () => {
@@ -103,7 +102,7 @@ describe('入り口から通しで', () => {
     const state = async (by = a) => (await by.call('get_card_state', { id }));
     expect((await state(b)).isError).toBe(true);
     const s = (await state()).structuredContent;
-    expect(s).toMatchObject({ status: 'PENDING', waiting: 'card', fromNumber: number });
+    expect(s).toMatchObject({ phase: 'PLAN', status: 'PENDING', waiting: 'card', fromNumber: number });
     const path = pathOf(s.approveUrl), page = await visit('GET', path);
     expect(page.text).toMatch(new RegExp(`AI 用カードを発行しますか[\\s\\S]*5,000[\\s\\S]*ひだまり日用品店[\\s\\S]*2,000円[\\s\\S]*銀行はあなたに承認を求めません[\\s\\S]*普通預金 ${number}`));
     // 署名なし、別人のパスキー、別の手続きの署名
@@ -118,55 +117,120 @@ describe('入り口から通しで', () => {
     expect((await approve(a, path)).status).toBe(200);
     expect((await visit('GET', path)).text).toContain('このカードの発行は、もう済んでいます。');
     expect([await a.balance(), (await a.call('get_balance')).structuredContent.aiCard]).toEqual([before - 5000, 5000]);
+    const only = async () => { const x = (await state()).structuredContent; expect([x.phase, x.cards.length]).toEqual(['LIVE', 1]); return x.cards[0]; };
 
     const bought = await order({ productId: 'hidamari-tissue', quantity: 2 });
     const ok = await a.call('pay_order', { orderId: bought });
     const { number: paidNumber } = ok.structuredContent;
     expect([said(ok), said(await rpc(shop, '/mcp', { name: 'get_order', arguments: { orderId: bought } }))]).toEqual([expect.stringContaining(`取引番号は ${paidNumber}`), expect.stringContaining(`取引番号: ${paidNumber}`)]);
     // 返す項目を固定し、支払いトークンが Claude と画面に渡らないようにする
-    expect(Object.keys(ok.structuredContent).sort()).toEqual(['already', 'amount', 'at', 'number', 'orderId', 'remaining', 'result', 'shop']);
+    expect(Object.keys(ok.structuredContent).sort()).toEqual(['already', 'amount', 'at', 'card', 'number', 'orderId', 'remaining', 'result', 'shop']);
     // 会話の中のカードと承認ページは、同じ説明を出す
-    expect(readFileSync(new URL('../../bank-ui/src/ai-card.html', import.meta.url), 'utf8')).toContain(NOTE);
+    expect([made.structuredContent.note, page.text.includes(noteFor(false))]).toEqual([noteFor(false), true]);
     expect(ok.structuredContent).toMatchObject({ result: 'PAID', amount: 796, remaining: 4204 });
     const no = await a.call('pay_order', { orderId: await order({ productId: 'hidamari-towel', quantity: 1 }) });
     expect(said(no)).toMatch(/支払いを断った。お金は動いていない。理由: 1 回の上限 2,000円/);
     expect((await a.call('pay_order', { orderId: await order({ productId: 'tsukiakari-battery', quantity: 1 }) })).structuredContent.result).toBe('DECLINED');
     expect((await b.call('pay_order', { orderId: await order({ productId: 'hidamari-soap', quantity: 1 }) })).structuredContent.result).toBe('DECLINED');
-    expect(said(await a.call('get_ai_card'))).toMatch(/残り 4,204円[\s\S]*ひだまり日用品店 796円/);
+    expect(said(await a.call('get_ai_card'))).toMatch(/残り 4,204円（使った額 796円）[\s\S]*ひだまり日用品店 796円/);
 
     expect(said(await a.call('stop_ai_card'))).toContain('停止した');
-    expect((await b.call('prepare_card_resume', { id })).isError).toBe(true);
-    const r = (await a.call('prepare_card_resume', { id })).structuredContent;
-    expect(r).toMatchObject({ status: 'STOPPED', waiting: 'resume' });
+    expect((await b.call('prepare_card_resume', { id, card: (await only()).id })).isError).toBe(true);
+    const r = (await a.call('prepare_card_resume', { id, card: (await only()).id })).structuredContent;
+    expect(r).toMatchObject({ phase: 'LIVE', waiting: 'resume', cards: [{ status: 'STOPPED' }] });
     expect((await visit('GET', pathOf(r.approveUrl))).text).toMatch(/停止を解除しますか[\s\S]*残り[\s\S]*4,204/);
     expect((await approve(b, pathOf(r.approveUrl))).status).toBe(403);
-    expect((await state()).structuredContent.status).toBe('STOPPED');
+    expect((await only()).status).toBe('STOPPED');
     expect((await approve(a, pathOf(r.approveUrl))).status).toBe(200);
-    expect((await state()).structuredContent.status).toBe('ACTIVE');
+    expect((await only()).status).toBe('ACTIVE');
     expect(said(await a.call('close_ai_card'))).toContain('残額の 4,204円 を普通預金に戻した');
     expect(await a.balance()).toBe(before - 796);
-    expect((await state()).structuredContent.status).toBe('CLOSED');
+    expect((await only()).status).toBe('CLOSED');
   });
-  it('質問フォームは足りない条件だけを聞き、正しくない答えでは何も用意しない', async () => {
+  it('3 枚を 1 回で承認し、店ごとのカードで払う。決めた額を超えた支払いは、銀行のページで 1 件ごとに承認する', async () => {
+    const [a, b] = [await person('丁'), await person('戊')], before = await a.balance();
+    const cards = [{ name: '日用品', total: 5000, perPayment: 2000, shops: ['ひだまり日用品店'], days: 7 }, { name: '食費', total: 30_000, perPayment: 10_000, approveOver: 1000, shops: ['あさつゆ食品', 'あまやどり薬店'], days: 30 }, { total: 3000, perPayment: 3000, shops: ['こはる書房'], days: 7 }];
+    const made = await a.call('prepare_ai_card', { cards }), { id } = made.structuredContent;
+    expect(said(made)).toMatch(/3 枚[\s\S]*「食費」: 合計 30,000円[\s\S]*1,000円を超えたら求める[\s\S]*「こはる書房」/);
+    expect(said(await a.call('get_ai_card'))).toContain('承認待ち');
+    const s = (await a.call('get_card_state', { id })).structuredContent, page = await visit('GET', pathOf(s.approveUrl));
+    expect(page.text).toMatch(/3 枚発行しますか[\s\S]*38,000[\s\S]*日用品[\s\S]*食費[\s\S]*30,000円[\s\S]*あさつゆ食品、あまやどり薬店[\s\S]*こはる書房/);
+    expect(page.text).toContain(noteFor(true));
+    expect((await approve(a, pathOf(s.approveUrl))).status).toBe(200);
+    expect(await a.balance()).toBe(before - 38_000);
+    expect((await a.call('get_balance')).structuredContent).toMatchObject({ aiCard: 38_000, aiCards: 3 });
+    expect(said(await a.call('prepare_ai_card', { cards: cards.slice(0, 1) }))).toContain('「日用品」のカードに入っています');
+
+    const rice = await order({ productId: 'asatsuyu-rice', quantity: 1 }), r = await a.call('pay_order', { orderId: rice }), check = r.structuredContent;
+    expect(check).toMatchObject({ result: 'NEEDS_APPROVAL', card: '食費', amount: 3280 });
+    expect(said(r)).toMatch(/まだ支払っておらず[\s\S]*1,000円を超えたら求める/);
+    expect(JSON.stringify(r)).not.toContain('/approve/');
+    const pay = async (by = a) => by.call('get_payment_state', { id: check.approvalId });
+    expect([(await pay(b)).isError, (await b.call('cancel_payment', { id: check.approvalId })).isError]).toEqual([true, true]);
+    const path = pathOf((await pay()).structuredContent.approveUrl);
+    expect((await visit('GET', path)).text).toMatch(new RegExp(`この支払いを承認しますか[\\s\\S]*3,280[\\s\\S]*あさつゆ食品[\\s\\S]*食費[\\s\\S]*30,000円[\\s\\S]*${rice}`));
+    expect([(await approve(b, path)).status, (await visit('POST', `${path}/verify`, a.signature(randomBytes(32).toString('base64url')))).status]).toEqual([403, 400]);
+    expect((await pay()).structuredContent.result).toBe('NEEDS_APPROVAL');
+    expect((await approve(a, path)).status).toBe(200);
+    expect((await pay()).structuredContent).toMatchObject({ result: 'PAID', remaining: 26_720, number: expect.any(String) });
+    expect(said(await rpc(shop, '/mcp', { name: 'get_order', arguments: { orderId: rice } }))).toContain('支払い済み');
+    expect((await visit('GET', path)).text).toContain('この支払いは、もう済んでいます。');
+    // 取りやめた支払いは、承認できない。止めたカードの支払いは、承認しても払わない
+    const again = async () => (await a.call('pay_order', { orderId: await order({ productId: 'asatsuyu-rice', quantity: 1 }) })).structuredContent.approvalId;
+    const second = await again();
+    expect((await a.call('cancel_payment', { id: second })).structuredContent.result).toBe('CANCELLED');
+    expect((await visit('GET', `/approve/${second}`)).text).toContain('取り消されています');
+    const third = await again();
+    expect(said(await a.call('stop_ai_card', { card: 'あさつゆ食品' }))).toMatch(/「食費」を停止した/);
+    const refusedPay = await approve(a, `/approve/${third}`);
+    expect([refusedPay.status, refusedPay.text]).toEqual([409, expect.stringContaining('支払えませんでした')]);
+
+    expect(said(await a.call('get_ai_card'))).toMatch(/3 枚。残りの合計は 34,720円[\s\S]*「食費」: 停止中[\s\S]*残り 26,720円/);
+    expect((await a.call('get_ai_card', { card: '食費' })).structuredContent.cards).toHaveLength(1);
+    expect(said(await a.call('get_ai_card', { card: '旅行' }))).toMatch(/「旅行」という AI 用カードはありません[\s\S]*「日用品」/);
+    expect(said(await a.call('close_ai_card'))).toMatch(/3 枚あります[\s\S]*どれを解約/);
+    expect(said(await a.call('close_ai_card', { card: '食費' }))).toContain('26,720円');
+    // 画面からの操作は ID で指す。他人のカードは変えられない
+    const list = (await a.call('get_card_state', { id })).structuredContent.cards;
+    expect(list.map((c: any) => c.status)).toEqual(['ACTIVE', 'CLOSED', 'ACTIVE']);
+    expect((await b.call('change_card', { id, cards: [list[0].id], action: 'close' })).isError).toBe(true);
+    expect((await a.call('change_card', { id, cards: [list[0].id], action: 'close' })).structuredContent.cards[0].status).toBe('CLOSED');
+    expect(said(await a.call('stop_ai_card'))).toMatch(/^「こはる書房」を停止した/);
+    expect(await a.balance()).toBe(before - 3000 - 3280);
+  });
+  it('質問フォームは足りない条件だけを、まだカードのないお店について聞き、正しくない答えでは何も用意しない', async () => {
     const a = await person('丙');
-    const first = await a.call('ask_ai_card', { total: 5000 });
-    const fields = first.inputRequests.card.params.requestedSchema.properties;
-    expect(Object.keys(fields)).toEqual(['perPayment', 'hidamari', 'asatsuyu', 'tsukiakari', 'days']);
+    const form = async (args: object) => (await a.call('ask_ai_card', args)).inputRequests.card.params.requestedSchema.properties;
     const values = (f: any) => f.oneOf.map((o: any) => o.const);
-    // 数は選択肢で出す。すでに決まった条件と合わない選択肢は出さない
-    expect([values(fields.perPayment), values(fields.days), fields.days.oneOf[2].title]).toEqual([['1000', '2000', '3000', '5000'], ['1', '3', '7', '14', '30'], '7 日']);
-    const totals = (await a.call('ask_ai_card', { perPayment: 5000 })).inputRequests.card.params.requestedSchema.properties.total;
-    expect([values(totals), totals.oneOf[0].title]).toEqual([['5000', '10000', '30000', '50000', '100000'], '5,000円']);
-    const answer = (content: object, action = 'accept') => a.call('ask_ai_card', { total: 5000 }, { inputResponses: { card: { action, content } } });
-    expect(said(await answer({ perPayment: '2000', hidamari: true, asatsuyu: false, days: '7' }))).toMatch(/合計 5,000円[\s\S]*2,000円[\s\S]*お店はひだまり日用品店、7 日間/);
-    expect(said(await answer({ perPayment: '10000', hidamari: true, days: '7' }))).toMatch(/合計の上限以下[\s\S]*まだ用意していない/);
-    expect(said(await answer({ perPayment: '2000', days: '7' }))).toMatch(/1 店から/);
-    for (const bad of ['', 'abc', '-1', '1.5']) expect(said(await answer({ perPayment: bad, hidamari: true, days: '7' }))).toMatch(/1 回の上限[\s\S]*まだ用意していない/);
-    // 選択肢にない値も、会話で言えば使える
-    expect(said(await a.call('ask_ai_card', { total: 8000, perPayment: 1500, shops: WANT.shops, days: 5 }))).toMatch(/合計 8,000円[\s\S]*1,500円[\s\S]*5 日間/);
-    expect(said(await answer({}, 'decline'))).toMatch(/一度だけ聞く/);
+    const fields = await form({});
+    expect(Object.keys(fields)).toEqual(['hidamari', 'asatsuyu', 'tsukiakari', 'koharu', 'amayadori', 'perPayment', 'approveOver', 'days']);
+    expect([values(fields.hidamari).slice(0, 2), fields.hidamari.oneOf[0].title, fields.hidamari.oneOf[1].title, fields.approveOver.oneOf.slice(0, 3).map((o: any) => o.title)]).toEqual([['none', '3000'], '作らない', '3,000円', ['求めない', '毎回求める', '1,000円を超えたら求める']]);
+    const known = { budgets: [{ name: '食費', shops: ['あさつゆ食品', 'あまやどり薬店'] }, { shops: ['こはる書房'], total: 3000 }], perPayment: 3000, days: 7 };
+    // すでに決まった条件と合わない選択肢は出さない
+    const rest = await form(known);
+    expect([Object.keys(rest), rest.asatsuyu.title, values(rest.approveOver)]).toEqual([['asatsuyu', 'approveOver'], '食費の予算', ['none', '0', '1000', '2000']]);
+    expect(Object.keys(await form({ ...known, approveOver: null }))).toEqual(['asatsuyu']);
+    const answer = (content: object, args: object = {}, action = 'accept') => a.call('ask_ai_card', args, { inputResponses: { card: { action, content } } });
+    const cardsIn = (r: any) => JSON.parse(said(r).split('\n').at(-1)!);
+    expect(cardsIn(await answer({ hidamari: '10000', asatsuyu: '3000', tsukiakari: 'none', koharu: 'none', amayadori: 'none', perPayment: '5000', approveOver: '3000', days: '7' }))).toEqual([
+      { total: 10_000, perPayment: 5000, approveOver: 3000, shops: ['ひだまり日用品店'], days: 7 }, { total: 3000, perPayment: 3000, shops: ['あさつゆ食品'], days: 7 },
+    ]);
+    const done = await answer({ asatsuyu: '20000', approveOver: 'none' }, known);
+    expect(cardsIn(done)[0]).toEqual({ name: '食費', total: 20_000, perPayment: 3000, shops: ['あさつゆ食品', 'あまやどり薬店'], days: 7 });
+    const good = { hidamari: '10000', perPayment: '2000', approveOver: 'none', days: '7' };
+    for (const [bad, why] of [[{ hidamari: 'none' }, /予算を決めたお店がありません/], [{ perPayment: '' }, /1 回の上限/], [{ hidamari: 'abc' }, /合計の上限/], [{ days: '1.5' }, /期間/], [{ approveOver: 'x' }, /承認を求める額/], [{ hidamari: '100000', asatsuyu: '3000' }, /100,000円まで/]] as const) {
+      const r = said(await answer({ ...good, ...bad }));
+      expect(r).toMatch(why); expect(r).toContain('まだ用意していない');
+    }
+    expect(said(await answer({}, {}, 'decline'))).toMatch(/一度だけ聞く/);
     expect(said(await a.call('ask_ai_card', {}, {}, {}))).toMatch(/質問フォームを出せない[\s\S]*ひだまり日用品店/);
     expect((await a.call('get_ai_card')).isError).toBe(true);
+    // カードができると、そのお店と、使った枠は出さない
+    const p = await a.call('prepare_ai_card', { cards: cardsIn(done).slice(0, 1).map((c: any) => ({ ...c, total: 60_000 })) });
+    await approve(a, `/approve/${p.structuredContent.id}`);
+    const left = await form({});
+    expect([Object.keys(left).slice(0, 3), values(left.hidamari).at(-1)]).toEqual([['hidamari', 'tsukiakari', 'koharu'], '30000']);
+    await a.call('close_ai_card');
     // 振込の用意の後にカードを用意すると、前の振込は承認できず、理由が出る
     const t = await a.call('prepare_transfer', { bank: 'みかづき銀行', accountNumber: '1234567', amount: 1 });
     const c = await a.call('prepare_ai_card', WANT);
@@ -179,7 +243,7 @@ describe('入り口から通しで', () => {
     const tool = (await a.list()).tools.find((t: any) => t.name === 'get_ai_card'), uri = tool._meta.ui.resourceUri as string;
     expect(uri).toMatch(/^ui:\/\/gekko\/ai-card\.[0-9a-f]{10}\.html$/);
     const now = (await a.read(uri)).contents[0];
-    expect(now.text).toContain(NOTE);
+    expect(now.text).toContain('AI 用カード');
     for (const old of ['ui://gekko/ai-card.html', 'ui://gekko/ai-card.0123456789.html']) expect((await a.read(old)).contents[0]).toEqual({ ...now, uri: old });
     expect((await a.read('ui://gekko/other.html')).contents).toBeUndefined();
   });
@@ -197,7 +261,7 @@ describe('入り口から通しで', () => {
     const mixed = await rpc(shop, '/mcp', { name: 'create_order', arguments: { items: [{ productId: 'hidamari-soap', quantity: 1 }, { productId: 'asatsuyu-jam', quantity: 1 }] } });
     expect(said(mixed)).toContain('同じお店の商品だけ');
     const keys = JSON.parse((await shop(event('GET', '/.well-known/jwks.json'))).body).keys;
-    expect(keys).toHaveLength(3);
+    expect(keys).toHaveLength(5);
     for (const k of keys) expect(k.d).toBeUndefined();
     expect((await shop(event('GET', '/orders/order-xxxxxxxxxxxxxxxxxxxxxxxx'))).statusCode).toBe(404);
     for (const p of ['/card/authorize', '/card/refund']) expect((await auth(event('POST', p, 'x.y.z', { 'content-type': 'application/jose' }))).statusCode).toBe(401);

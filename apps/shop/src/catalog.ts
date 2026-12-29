@@ -1,10 +1,12 @@
-/** 3 つのお店と商品。すべて架空。価格は税込みの円 */
+/** お店と商品。すべて架空。価格は税込みの円 */
 export interface Product { id: string; shop: string; name: string; price: number; note: string }
 export const MARKET = 'こかげマーケット（ダミー）';
 export const SHOPS = [
   { id: 'hidamari', name: 'ひだまり日用品店' },
   { id: 'asatsuyu', name: 'あさつゆ食品' },
   { id: 'tsukiakari', name: 'つきあかり電器' },
+  { id: 'koharu', name: 'こはる書房' },
+  { id: 'amayadori', name: 'あまやどり薬店' },
 ] as const;
 export const shopName = (id: string) => SHOPS.find((s) => s.id === id)?.name ?? id;
 
@@ -28,4 +30,12 @@ export const PRODUCTS: Product[] = [
   p('tsukiakari', 'bulb', 'LED 電球 60 形', 1_280, '電球色、E26 口金。'),
   p('tsukiakari', 'cable', 'USB-C ケーブル 1m', 1_480, '60W まで充電できます。'),
   p('tsukiakari', 'kettle', '電気ケトル 0.8L', 4_980, '自動で電源が切れます。'),
+  p('koharu', 'picture', '絵本 ヤモリのよるさんぽ', 1_540, '4 歳から。32 ページ。'),
+  p('koharu', 'recipe', '料理の本 ひとり分のスープ', 1_760, '60 品を収録。'),
+  p('koharu', 'puzzle', 'クロスワードの本', 880, '100 問。'),
+  p('koharu', 'atlas', '大判の世界地図帳', 5_500, '索引付き。'),
+  p('amayadori', 'bandage', 'ばんそうこう 50 枚', 498, '3 種類の大きさ。'),
+  p('amayadori', 'mask', '不織布マスク 30 枚', 658, 'ふつうの大きさ。'),
+  p('amayadori', 'thermometer', '電子体温計', 1_980, '脇で約 30 秒。'),
+  p('amayadori', 'gauze', '滅菌ガーゼ 12 枚', 328, '1 枚ずつの個包装。'),
 ];

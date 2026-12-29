@@ -13,9 +13,9 @@ import { createOrder, getOrder, returnOrder } from '../../../shop/src/orders.ts'
 import { merchantRequest } from '../auth/merchant.ts';
 import { getApproval, latestApproval } from './approvals.ts';
 import { balanceOf, linesOf, openAccount, type Account } from './bank.ts';
-import { cancelIssue, closeCard, executeIssue, executeResume, getIssue, getResume, issueChallenge, openCardOf, prepareCard, prepareResume, readCard, remainingOf, resumeChallenge, stopCard, type Card } from './cards.ts';
+import { cancelPlan, closeCard, executePlan, executeResume, getPlan, getResume, openCardsOf, planChallenge, preparePlan, prepareResume, readCard, remainingOf, resumeChallenge, stopCard, type Card, type Want } from './cards.ts';
 import { db } from './db.ts';
-import { payOrder, usesOf } from './payments.ts';
+import { cancelCheck, checkChallenge, executeCheck, getCheck, payOrder, usesOf } from './payments.ts';
 import { audit, createTestTable } from './testing.ts';
 import { challengeOf, executeTransfer, getTransfer, prepareTransfer } from './transfers.ts';
 
@@ -61,119 +61,161 @@ async function person(): Promise<Account> {
   const id = `card-user-${++n}`;
   return openAccount(id, { name: '月光 花子', kana: '', birthday: '1990-04-01', address: '月見市' }, { purpose: 'x', occupation: 'x' }, `card-${id}`);
 }
-const WANT = { total: 5000, perPayment: 2000, shops: ['hidamari'], days: 7 };
-async function issued(over: Partial<typeof WANT> = {}) {
-  const a = await person(), before = await balanceOf(a.accountId);
-  const card = await prepareCard(a.userId, { ...WANT, ...over });
-  expect(await executeIssue(card)).toBe('DONE');
-  return { a, before, card };
+const WANT: Want = { total: 5000, perPayment: 2000, shops: ['hidamari'], days: 7 };
+/** 計画を発行し、できたカードを順に返す */
+async function issueTo(userId: string, ...want: Partial<Want>[]) {
+  const plan = await preparePlan(userId, want.map((w) => ({ ...WANT, ...w })));
+  expect(await executePlan(plan)).toBe('DONE');
+  return Promise.all(plan.cards.map(async (c) => (await readCard(c.id))!));
 }
+async function issued(...want: Partial<Want>[]) {
+  const a = await person(), before = await balanceOf(a.accountId);
+  const cards = await issueTo(a.userId, ...(want.length ? want : [{}]));
+  return { a, before, card: cards[0]!, cards };
+}
+const openOf = async (userId: string) => (await openCardsOf(userId))[0];
 const order = (...items: [string, number?][]) => createOrder(items.map(([productId, quantity = 1]) => ({ productId, quantity })));
 const patch = (pk: string, field: string, value: unknown, table = process.env.BANK_TABLE) => db.send(new UpdateCommand({
   TableName: table, Key: { pk, sk: 'META' }, UpdateExpression: 'SET #f = :v', ExpressionAttributeNames: { '#f': field }, ExpressionAttributeValues: { ':v': value },
 }));
+const latest = (userId: string, kind: string, id: string) => db.send(new UpdateCommand({ TableName: process.env.BANK_TABLE, Key: { pk: `USER#${userId}`, sk: 'LATEST_APPROVAL' }, UpdateExpression: 'SET approvalId = :i, kind = :k', ExpressionAttributeValues: { ':i': id, ':k': kind } }));
 const left = (c: Card) => balanceOf(c.pocketId);
 const post = async (path: string, jws: string) => { const r = await merchantRequest(path, jws); return 'approved' in r.body ? r.body.approved : r.status; };
 
 describe('AI 用カードの発行、停止、解約', () => {
-  it('用意だけではお金は動かない。発行すると、合計の額が普通預金から移る。2 回実行しても 1 回だけ', async () => {
+  it('用意だけではお金は動かない。1 回の承認で全部を発行し、合計の額が普通預金から移る。何度実行しても 1 回だけ', async () => {
     const a = await person(), before = await balanceOf(a.accountId);
-    const card = await prepareCard(a.userId, WANT);
-    expect([await balanceOf(a.accountId), await openCardOf(a.userId)]).toEqual([before, undefined]);
-    expect((await Promise.all([executeIssue(card), executeIssue(card), executeIssue(card)]))).toEqual(['DONE', 'DONE', 'DONE']);
-    expect([await balanceOf(a.accountId), await left(card)]).toEqual([before - 5000, 5000]);
-    expect((await linesOf(a.accountId, '2000-01-01', '2999-12-31', 1))[0]).toMatchObject({ description: 'AI 用カードへ取り分け', category: '振替', amount: -5000 });
-    expect((await openCardOf(a.userId))).toMatchObject({ id: card.id, status: 'ACTIVE', lastDay: addDays(todayJst(), 7) });
-    await expect(prepareCard(a.userId, WANT)).rejects.toThrow('1 人 1 枚');
+    const plan = await preparePlan(a.userId, [{ ...WANT, name: '日用品' }, { ...WANT, name: ' 食費 ', total: 30_000, approveOver: 1000, shops: ['asatsuyu'], days: 30 }, { ...WANT, shops: ['koharu', 'amayadori'] }]);
+    expect([await balanceOf(a.accountId), await openCardsOf(a.userId)]).toEqual([before, []]);
+    expect(await Promise.all([executePlan(plan), executePlan(plan), executePlan(plan)])).toEqual(['DONE', 'DONE', 'DONE']);
+    expect(await balanceOf(a.accountId)).toBe(before - 40_000);
+    expect((await linesOf(a.accountId, '2000-01-01', '2999-12-31', 1))[0]).toMatchObject({ description: 'AI 用カードへ取り分け（3 枚）', category: '振替', amount: -40_000 });
+    const cards = await openCardsOf(a.userId);
+    expect(cards).toMatchObject([
+      { name: '日用品', status: 'ACTIVE', lastDay: addDays(todayJst(), 7) }, { name: '食費', approveOver: 1000, lastDay: addDays(todayJst(), 30) }, { name: 'こはる書房ほか', shops: ['koharu', 'amayadori'] },
+    ]);
+    expect(await Promise.all(cards.map(left))).toEqual([5000, 30_000, 5000]);
     await audit();
   });
-  it('条件の外、残高不足、口座のない人は、用意の時点で断る', async () => {
+  it('枚数、全部の合計、店の重なりは、停止中と期限切れのカードも数える。解約すると空く', async () => {
+    const { a, cards: [x, y] } = await issued({ total: 60_000 }, { total: 30_000, shops: ['asatsuyu'] });
+    await stopCard(a.userId, x!.id);
+    await patch(`CARD#${y!.id}`, 'lastDay', '2020-01-01');
+    for (const [want, why] of [
+      [{ total: 10_001, shops: ['koharu'] }, /あと 10,000円/], [{ total: 1000, perPayment: 1000 }, /「ひだまり日用品店」のカードに入っています[\s\S]*解約/], [{ total: 1000, perPayment: 1000, shops: ['koharu', 'asatsuyu'] }, /「あさつゆ食品」のカード/],
+      [{ total: 1000, perPayment: 1000, shops: ['koharu'], name: 'あさつゆ食品' }, /呼び名/],
+    ] as [Partial<Want>, RegExp][]) await expect(preparePlan(a.userId, [{ ...WANT, ...want }])).rejects.toThrow(why);
+    await expect(preparePlan(a.userId, [{ ...WANT, shops: ['koharu'] }, { ...WANT, shops: ['koharu'], name: '別' }])).rejects.toThrow('1 枚のカードにだけ');
+    await closeCard(a.userId, x!.id); await closeCard(a.userId, y!.id);
+    // 1 店ずつで 5 枚、合計ちょうど 10 万円
+    expect(await issueTo(a.userId, ...['hidamari', 'asatsuyu', 'tsukiakari', 'koharu', 'amayadori'].map((s) => ({ total: 20_000, shops: [s] })))).toHaveLength(5);
+    await expect(preparePlan(a.userId, [{ ...WANT, total: 1000, perPayment: 1000 }])).rejects.toThrow('5 枚まで');
+    await audit();
+  });
+  it('用意した後に別のカードが発行されていれば、重なる計画は 1 枚も発行しない。発行と解約が同時でも決まりを破らない', async () => {
     const a = await person();
-    await expect(prepareCard(a.userId, { ...WANT, total: 100_001 })).rejects.toThrow('合計の上限');
-    await expect(prepareCard(a.userId, { ...WANT, shops: ['unknown'] })).rejects.toThrow('登録されていない');
-    await expect(prepareCard('nobody', WANT)).rejects.toThrow('口座がまだありません');
-    const all = await balanceOf(a.accountId);
-    const card = await prepareCard(a.userId, { ...WANT, total: 100_000 });
+    const late = await preparePlan(a.userId, [{ ...WANT, shops: ['koharu'] }, WANT]);
+    const [first] = await issueTo(a.userId, {});
+    await latest(a.userId, 'card', late.id);
+    const before = await balanceOf(a.accountId);
+    expect(await executePlan(late)).toBe('FAILED');
+    expect([await balanceOf(a.accountId), (await openCardsOf(a.userId)).length]).toEqual([before, 1]);
+    for (let i = 0, old = first!; i < 4; i++) {
+      const next = await preparePlan(a.userId, [{ ...WANT, total: 80_000, shops: [i % 2 ? 'asatsuyu' : 'koharu'] }]);
+      const [status] = await Promise.all([executePlan(next), closeCard(a.userId, old.id)]);
+      const open = await openCardsOf(a.userId);
+      expect(open.map((c) => c.id)).toEqual(status === 'DONE' ? [next.cards[0]!.id] : []);
+      await Promise.all(open.map((c) => closeCard(a.userId, c.id)));
+      old = (await issueTo(a.userId, {}))[0]!;
+    }
+    await audit();
+  });
+  it('条件の外、残高不足、口座のない人は断る。承認の時点で残高が足りなければ、一部だけ発行することもない', async () => {
+    const a = await person();
+    await expect(preparePlan(a.userId, [{ ...WANT, total: 100_001 }])).rejects.toThrow('合計の上限');
+    await expect(preparePlan(a.userId, [{ ...WANT, shops: ['unknown'] }])).rejects.toThrow('登録されていない');
+    await expect(preparePlan('nobody', [WANT])).rejects.toThrow('口座がまだありません');
+    const plan = await preparePlan(a.userId, [{ ...WANT, total: 50_000 }, { ...WANT, total: 50_000, shops: ['asatsuyu'] }]);
     // 承認までの間に残高が減った
     while (await balanceOf(a.accountId) >= 100_000) {
       const amount = Math.min(await balanceOf(a.accountId) - 99_999, 1_000_000);
       await executeTransfer((await prepareTransfer(a.userId, { bank: 'みかづき銀行', number: '1234567' }, amount)).transfer);
     }
-    await db.send(new UpdateCommand({ TableName: process.env.BANK_TABLE, Key: { pk: `USER#${a.userId}`, sk: 'LATEST_APPROVAL' }, UpdateExpression: 'SET approvalId = :i, kind = :k', ExpressionAttributeValues: { ':i': card.id, ':k': 'card' } }));
-    expect(await executeIssue(card)).toBe('FAILED');
-    expect(await balanceOf(a.accountId)).toBe(99_999);
-    expect(all).toBeGreaterThan(99_999);
+    await latest(a.userId, 'card', plan.id);
+    expect(await executePlan(plan)).toBe('FAILED');
+    expect([await balanceOf(a.accountId), await openCardsOf(a.userId)]).toEqual([99_999, []]);
   });
   it('承認できるのは、振込も含めて最後に用意した 1 件だけ。取り消しと期限切れでも発行されない', async () => {
     const a = await person(), before = await balanceOf(a.accountId);
     const { transfer } = await prepareTransfer(a.userId, { bank: 'みかづき銀行', number: '1234567' }, 100);
-    const c1 = await prepareCard(a.userId, WANT);
+    const c1 = await preparePlan(a.userId, [WANT]);
     expect(await executeTransfer(transfer)).toBe('SUPERSEDED');
     expect(await latestApproval(a.userId)).toMatchObject({ kind: 'card', id: c1.id, status: 'PENDING' });
-    const c2 = await prepareCard(a.userId, WANT);
-    expect(await executeIssue(c1)).toBe('SUPERSEDED');
-    await cancelIssue(c2.id);
-    expect(await executeIssue(c2)).toBe('CANCELLED');
-    const c3 = await prepareCard(a.userId, WANT);
-    await patch(`CARD#${c3.id}`, 'expiresAt', 1);
-    expect(await executeIssue(c3)).toBe('EXPIRED');
-    expect([await balanceOf(a.accountId), await openCardOf(a.userId)]).toEqual([before, undefined]);
+    const c2 = await preparePlan(a.userId, [WANT]);
+    expect(await executePlan(c1)).toBe('SUPERSEDED');
+    await cancelPlan(c2.id);
+    expect(await executePlan(c2)).toBe('CANCELLED');
+    const c3 = await preparePlan(a.userId, [WANT]);
+    await patch(`PLAN#${c3.id}`, 'expiresAt', 1);
+    expect(await executePlan(c3)).toBe('EXPIRED');
+    expect([await balanceOf(a.accountId), await openCardsOf(a.userId)]).toEqual([before, []]);
   });
-  it('署名の対象は、条件と手続きの種類に結び付く。承認の前に条件を書き換えると、発行できない', async () => {
-    const a = await person(), before = await balanceOf(a.accountId);
-    const card = await prepareCard(a.userId, WANT), c = issueChallenge(card);
-    for (const over of [{ total: 50_000 }, { perPayment: 5000 }, { shops: ['hidamari', 'asatsuyu'] }, { lastDay: '2099-01-01' }, { accountId: 'x' }, { userId: 'x' }, { nonce: 'x' }]) expect(issueChallenge({ ...card, ...over })).not.toBe(c);
-    expect(resumeChallenge({ ...card, cardId: card.id, status: 'PENDING' })).not.toBe(c);
+  it('署名の対象は、全部のカードの条件と手続きの種類に結び付く。承認の前に 1 枚でも書き換えると、発行できない', async () => {
+    const a = await person(), before = await balanceOf(a.accountId), two = [WANT, { ...WANT, shops: ['asatsuyu'], approveOver: 500 }];
+    const plan = await preparePlan(a.userId, two), c = planChallenge(plan);
+    const second = (over: object) => ({ ...plan, cards: [plan.cards[0]!, { ...plan.cards[1]!, ...over }] });
+    for (const over of [{ accountId: 'x' }, { userId: 'x' }, { nonce: 'x' }, { cards: plan.cards.slice(0, 1) }]) expect(planChallenge({ ...plan, ...over })).not.toBe(c);
+    const changes = [{ total: 50_000 }, { perPayment: 5000 }, { approveOver: 1999 }, { approveOver: undefined }, { shops: ['asatsuyu', 'koharu'] }, { lastDay: '2099-01-01' }, { name: '別' }];
+    for (const over of changes) expect(planChallenge(second(over))).not.toBe(c);
+    expect(resumeChallenge({ ...plan, ...plan.cards[0]!, id: plan.id, cardId: plan.cards[0]!.id, status: 'PENDING' })).not.toBe(c);
     const { transfer } = await prepareTransfer(a.userId, { bank: 'みかづき銀行', number: '1234567' }, 5000);
-    expect(challengeOf({ ...transfer, id: card.id, nonce: card.nonce, expiresAt: card.expiresAt })).not.toBe(c);
-    for (const [field, value] of [['total', 50_000], ['perPayment', 5000], ['shops', ['hidamari', 'tsukiakari']], ['lastDay', '2099-01-01']] as const) {
-      const x = await prepareCard(a.userId, WANT);
-      await patch(`CARD#${x.id}`, field, value);
-      expect(await executeIssue(x)).toBe('PENDING');
-      expect((await getApproval(x.id))!.challenge).not.toBe(issueChallenge(x));
+    expect(challengeOf({ ...transfer, id: plan.id, nonce: plan.nonce, expiresAt: plan.expiresAt })).not.toBe(c);
+    for (const over of changes) {
+      const x = await preparePlan(a.userId, two);
+      const { approveOver, ...rest } = { ...x.cards[1]!, ...over };
+      await patch(`PLAN#${x.id}`, 'cards', [x.cards[0], { ...rest, ...(approveOver !== undefined && { approveOver }) }]);
+      expect(await executePlan(x)).toBe('PENDING');
+      expect((await getApproval(x.id))!.challenge).not.toBe(planChallenge(x));
     }
-    expect(await balanceOf(a.accountId)).toBe(before);
+    expect([await balanceOf(a.accountId), await openCardsOf(a.userId)]).toEqual([before, []]);
   });
   it('停止はすぐ効き、解除は承認まで効かない。解除を待つ間に停止し直すと、その承認は使えない', async () => {
     const { a, card } = await issued();
-    await expect(prepareResume(a.userId)).rejects.toThrow('停止していません');
-    expect((await stopCard(a.userId)).status).toBe('STOPPED');
-    expect((await stopCard(a.userId)).status).toBe('STOPPED');
-    const r1 = await prepareResume(a.userId);
-    expect((await openCardOf(a.userId))!.status).toBe('STOPPED');
-    await stopCard(a.userId);
+    await expect(prepareResume(a.userId, card.id)).rejects.toThrow('停止していません');
+    expect((await stopCard(a.userId, card.id)).status).toBe('STOPPED');
+    expect((await stopCard(a.userId, card.id)).status).toBe('STOPPED');
+    const r1 = await prepareResume(a.userId, card.id);
+    expect((await openOf(a.userId))!.status).toBe('STOPPED');
+    await stopCard(a.userId, card.id);
     expect(await executeResume(r1)).toBe('CANCELLED');
-    const r2 = await prepareResume(a.userId);
+    const r2 = await prepareResume(a.userId, card.id);
     expect((await (await getApproval(r2.id))!.view())).toMatchObject({ amount: 5000, prefix: '残り' });
     expect(await executeResume(r2)).toBe('DONE');
-    expect((await openCardOf(a.userId))!.status).toBe('ACTIVE');
-    await stopCard(a.userId);
+    expect((await openOf(a.userId))!.status).toBe('ACTIVE');
+    await stopCard(a.userId, card.id);
     expect(await executeResume(r2)).toBe('DONE'); // 済んだ承認を使い回しても、停止のまま
-    expect((await openCardOf(a.userId))!.status).toBe('STOPPED');
-    const r3 = await prepareResume(a.userId);
+    expect((await openOf(a.userId))!.status).toBe('STOPPED');
+    const r3 = await prepareResume(a.userId, card.id);
     await patch(`RESUME#${r3.id}`, 'expiresAt', 1);
     expect([await executeResume(r3), (await getResume(r3.id))!.status]).toEqual(['EXPIRED', 'EXPIRED']);
     await patch(`CARD#${card.id}`, 'lastDay', '2020-01-01');
-    await expect(prepareResume(a.userId)).rejects.toThrow('期限が過ぎている');
+    await expect(prepareResume(a.userId, card.id)).rejects.toThrow('期限が過ぎている');
   });
   it('解約すると残額が普通預金に戻り、新しいカードを作れる。同時に解約しても 1 回だけ', async () => {
     const { a, before, card } = await issued();
     const o = await order(['hidamari-tissue']);
     expect((await payOrder(a.userId, o.id)).result).toBe('PAID');
-    const rs = await Promise.allSettled([closeCard(a.userId), closeCard(a.userId)]);
-    for (const r of rs) if (r.status === 'fulfilled') expect(r.value.returned).toBe(5000 - 398); else expect(String(r.reason)).toMatch(/ありません/);
+    const rs = await Promise.allSettled([closeCard(a.userId, card.id), closeCard(a.userId, card.id)]);
+    for (const r of rs) if (r.status === 'fulfilled') expect(r.value.returned).toBe(5000 - 398); else expect(String(r.reason)).toMatch(/解約されています/);
     expect(rs.some((r) => r.status === 'fulfilled')).toBe(true);
-    expect([await balanceOf(a.accountId), await left(card), await openCardOf(a.userId)]).toEqual([before - 398, 0, undefined]);
-    expect((await getIssue(card.id))!.status).toBe('DONE');
-    await expect(stopCard(a.userId)).rejects.toThrow('ありません');
-    const next = await prepareCard(a.userId, { ...WANT, total: 1000, perPayment: 1000 });
-    expect(await executeIssue(next)).toBe('DONE');
+    expect([await balanceOf(a.accountId), await left(card), await openOf(a.userId)]).toEqual([before - 398, 0, undefined]);
+    await expect(stopCard(a.userId, card.id)).rejects.toThrow('解約されています');
+    const [next] = await issueTo(a.userId, { total: 1000, perPayment: 1000 });
     // 使い切ったカードも解約できる
     const all = await order(['hidamari-tissue'], ['hidamari-toilet']);
     expect(await payOrder(a.userId, all.id)).toMatchObject({ result: 'PAID', amount: 996, remaining: 4 });
-    expect((await closeCard(a.userId)).returned).toBe(4);
-    const zero = await prepareCard(a.userId, { ...WANT, total: 1000, perPayment: 1000 });
-    await executeIssue(zero);
+    expect((await closeCard(a.userId, next!.id)).returned).toBe(4);
+    await issueTo(a.userId, { total: 1000, perPayment: 1000 });
     const [x, y] = [await order(['hidamari-tissue', 2]), await order(['hidamari-tissue'])];
     await payOrder(a.userId, x.id);
     expect(await payOrder(a.userId, y.id)).toMatchObject({ result: 'DECLINED', remaining: 204 });
@@ -215,7 +257,7 @@ describe('条件の中の支払い', () => {
     expect(cut).toMatchObject({ result: 'UNCONFIRMED', remaining: 4602, number: expect.any(String) });
     expect((await getOrder(o.id))!.status).toBe('UNPAID');
     // カードを止めた後や、注文の期限が過ぎた後でも、済んだ引き落としの続きは終えられる
-    await stopCard(a.userId);
+    await stopCard(a.userId, card.id);
     await patch(`ORDER#${o.id}`, 'payBy', 1, process.env.SHOP_TABLE);
     hook.bank = undefined;
     const number = 'number' in cut && cut.number;
@@ -248,17 +290,40 @@ describe('範囲を破る試み。すべて断り、残高が変わらない', (
   it('1 回の上限、使えるお店、合計、停止中、期限切れ、解約後', async () => {
     const { a, card } = await issued({ total: 3000 });
     await refused(a.userId, card, (await order(['hidamari-towel'])).id, /1 回の上限 2,000円/);
-    await refused(a.userId, card, (await order(['asatsuyu-jam'])).id, /使えるお店に入っていません/);
+    await refused(a.userId, card, (await order(['asatsuyu-jam'])).id, /このお店を使える AI 用カードがありません/);
     expect((await payOrder(a.userId, (await order(['hidamari-tissue', 5])).id)).result).toBe('PAID'); // 1,990 円
     await refused(a.userId, card, (await order(['hidamari-toilet', 2])).id, /残り 1,010円/);
     const cheap = await order(['hidamari-soap']);
-    await stopCard(a.userId);
+    await stopCard(a.userId, card.id);
     await refused(a.userId, card, cheap.id, /停止中/);
-    expect(await executeResume(await prepareResume(a.userId))).toBe('DONE');
+    expect(await executeResume(await prepareResume(a.userId, card.id))).toBe('DONE');
     await patch(`CARD#${card.id}`, 'lastDay', addDays(todayJst(), -1));
     await refused(a.userId, card, cheap.id, /期限が過ぎています/);
-    await closeCard(a.userId);
+    await closeCard(a.userId, card.id);
     await refused(a.userId, card, cheap.id, /カードがありません/);
+  });
+  it('払うカードは注文の店だけで決まり、ほかのカードの残りでは払えない。1 枚の停止と解約は、ほかのカードに響かない', async () => {
+    const { a, before, cards: [daily, food] } = await issued({ name: '日用品', total: 1000, perPayment: 1000 }, { name: '食費', total: 30_000, shops: ['asatsuyu'] });
+    expect(await payOrder(a.userId, (await order(['hidamari-detergent'])).id)).toMatchObject({ result: 'PAID', card: '日用品', remaining: 220 });
+    await refused(a.userId, daily!, (await order(['hidamari-tissue'])).id, /残り 220円/);
+    expect(await payOrder(a.userId, (await order(['asatsuyu-jam'])).id)).toMatchObject({ result: 'PAID', card: '食費', remaining: 29_460 });
+    await stopCard(a.userId, daily!.id);
+    expect((await payOrder(a.userId, (await order(['asatsuyu-jam'])).id)).result).toBe('PAID');
+    const resume = await prepareResume(a.userId, daily!.id);
+    await stopCard(a.userId, food!.id); // ほかのカードの停止では、解除の手続きは消えない
+    expect(await executeResume(resume)).toBe('DONE');
+    expect((await closeCard(a.userId, food!.id)).returned).toBe(28_920);
+    expect([(await openCardsOf(a.userId)).map((c) => c.name), await left(daily!), await balanceOf(a.accountId)]).toEqual([['日用品'], 220, before - 1000 - 1080]);
+    // 他人は、カードの ID を知っていても操作できない
+    const b = await person();
+    for (const f of [stopCard, closeCard, prepareResume]) await expect(f(b.userId, daily!.id)).rejects.toThrow('ありません');
+    await audit();
+  });
+  it('5 枚を同時に解約しても、全額が普通預金に戻る', async () => {
+    const { a, before, cards } = await issued(...['hidamari', 'asatsuyu', 'tsukiakari', 'koharu', 'amayadori'].map((s) => ({ shops: [s] })));
+    await Promise.all(cards.map((c) => closeCard(a.userId, c.id)));
+    expect([await balanceOf(a.accountId), await openCardsOf(a.userId)]).toEqual([before, []]);
+    await audit();
   });
   it('合計を超える 2 件を同時に払うと、通るのは 1 件だけ', async () => {
     for (let i = 0; i < 4; i++) {
@@ -275,7 +340,7 @@ describe('範囲を破る試み。すべて断り、残高が変わらない', (
       const { a, before, card } = await issued();
       const o = await order(['hidamari-tissue']);
       const act = i % 2 ? stopCard : closeCard;
-      const [r] = await Promise.all([payOrder(a.userId, o.id), act(a.userId)]);
+      const [r] = await Promise.all([payOrder(a.userId, o.id), act(a.userId, card.id)]);
       const spent = r.result === 'PAID' ? 398 : 0;
       expect(await balanceOf(a.accountId) + await left(card)).toBe(before - spent);
       expect((await getOrder(o.id))!.status).toBe(spent ? 'PAID' : 'UNPAID');
@@ -349,6 +414,108 @@ describe('範囲を破る試み。すべて断り、残高が変わらない', (
   });
 });
 
+describe('決めた額を超える支払いの承認', () => {
+  const waiting = async (over: Partial<Want> = {}) => {
+    const x = await issued({ approveOver: 500, ...over });
+    const o = await order(['hidamari-detergent']), r = await payOrder(x.a.userId, o.id);
+    if (r.result !== 'NEEDS_APPROVAL') throw new Error(r.result);
+    return { ...x, o, r, check: (await getCheck(r.approvalId))!.check };
+  };
+  const unpaid = async (card: Card, orderId: string) => expect([await left(card), (await getOrder(orderId))!.status]).toEqual([5000, 'UNPAID']);
+  it('額以下はそのまま払い、超えると承認を待つ。承認すると、そのまま支払いまで進む。同時に何度承認しても 1 回だけ', async () => {
+    const { a, card, o, r, check } = await waiting();
+    expect(r).toMatchObject({ amount: 780, approveOver: 500, remaining: 5000 });
+    await unpaid(card, o.id);
+    // 同じ注文なら、承認待ちを作り直さない
+    expect(await payOrder(a.userId, o.id)).toEqual(r);
+    expect((await (await getApproval(check.id))!.view())).toMatchObject({ amount: 780, facts: [{ name: 'ひだまり日用品店' }, { name: 'ひだまり日用品店' }], rows: [['カードの残り', '5,000円'], ['注文番号', o.id]] });
+    expect(await Promise.all([executeCheck(check), executeCheck(check), executeCheck(check)])).toContain('DONE');
+    expect((await getCheck(check.id))!.status).toBe('DONE');
+    expect([await left(card), (await getOrder(o.id))!.status]).toEqual([4220, 'PAID']);
+    expect(await executeCheck(check)).toBe('DONE');
+    expect(await payOrder(a.userId, o.id)).toMatchObject({ result: 'PAID', already: true });
+    expect((await payOrder(a.userId, (await order(['hidamari-tissue'])).id)).result).toBe('PAID');
+    // 前の承認は、次の支払いには使えない
+    expect((await payOrder(a.userId, (await order(['hidamari-detergent'])).id)).result).toBe('NEEDS_APPROVAL');
+    expect(await left(card)).toBe(4220 - 398);
+    await audit();
+  });
+  it('0 円なら、少額でも毎回承認を待つ', async () => {
+    const { a } = await issued({ approveOver: 0 });
+    expect((await payOrder(a.userId, (await order(['hidamari-soap'])).id)).result).toBe('NEEDS_APPROVAL');
+  });
+  it('署名は、カード、店、注文、金額に結び付く。書き換えた手続き、取り消し、期限切れ、古い手続きでは払えない', async () => {
+    const { a, card, o, check } = await waiting(), c = checkChallenge(check);
+    for (const over of [{ amount: 1 }, { orderId: 'x' }, { shop: 'asatsuyu' }, { cardId: 'x' }, { userId: 'x' }, { nonce: 'x' }]) expect(checkChallenge({ ...check, ...over })).not.toBe(c);
+    await patch(`CHECK#${check.id}`, 'amount', 1);
+    expect(await executeCheck(check)).toBe('PENDING');
+    await patch(`CHECK#${check.id}`, 'amount', 780);
+    await patch(`CHECK#${check.id}`, 'expiresAt', 1);
+    expect(await executeCheck(check)).toBe('EXPIRED');
+    const again = async () => { const r = await payOrder(a.userId, o.id); return (await getCheck((r as { approvalId: string }).approvalId))!.check; };
+    const second = await again();
+    expect(second.id).not.toBe(check.id);
+    await cancelCheck(second.id);
+    expect(await executeCheck(second)).toBe('CANCELLED');
+    const third = await again();
+    await prepareTransfer(a.userId, { bank: 'みかづき銀行', number: '1234567' }, 1);
+    expect(await executeCheck(third)).toBe('SUPERSEDED');
+    await unpaid(card, o.id);
+  });
+  it('お店からの請求は、銀行の承認の記録がなければ断る。別の注文の承認も使えない', async () => {
+    const { a, card, o, check } = await waiting({ approveOver: 700 });
+    hook.bank = () => 'fail';
+    expect(await executeCheck(check)).toBe('PENDING'); // 請求が届かなかった。承認は期限まで残る
+    hook.bank = undefined;
+    const jws = hook.seen.filter((x) => x.path === '/card/authorize').at(-1)!.body;
+    const payment = JSON.parse(hook.seen.filter((x) => x.path.endsWith('/pay')).at(-1)!.body).payment as string;
+    const pk = `PAY#${createHash('sha256').update(payment).digest('hex')}`;
+    expect(await post('/card/authorize', jws)).toBe(false); // 無効にしたトークン
+    await patch(pk, 'status', 'ISSUED');
+    const cheap = await order(['hidamari-detergent']);
+    await payOrder(a.userId, cheap.id);
+    for (const [key, field, bad, good] of [[pk, 'approvalId', 'none', check.id], [pk, 'approvalId', '', check.id], [`CHECK#${check.id}`, 'status', 'PENDING', 'APPROVED'], [`CHECK#${check.id}`, 'status', 'CANCELLED', 'APPROVED'], [`CHECK#${check.id}`, 'expiresAt', 1, check.expiresAt], [`CHECK#${check.id}`, 'orderId', cheap.id, o.id], [`CHECK#${check.id}`, 'amount', 779, 780], [`CHECK#${check.id}`, 'userId', 'x', a.userId]] as const) {
+      await patch(key, field, bad);
+      expect(await post('/card/authorize', jws), `${field} ${bad}`).toBe(false);
+      await patch(key, field, good);
+    }
+    await unpaid(card, o.id);
+    expect(await post('/card/authorize', jws)).toBe(true);
+    expect([(await getCheck(check.id))!.check.status, await left(card)]).toEqual(['DONE', 4220]);
+  });
+  it('承認を待つ間に、停止、解約、残り不足、期限切れになれば、承認しても払えない', async () => {
+    for (const [i, act] of ([
+      (u, c) => stopCard(u, c.id), (u, c) => closeCard(u, c.id), (_, c) => patch(`CARD#${c.id}`, 'lastDay', '2020-01-01'),
+      async (u) => { for (let n = 0; n < 11; n++) await payOrder(u, (await order(['hidamari-tissue'])).id); },
+    ] as ((userId: string, card: Card) => Promise<unknown>)[]).entries()) {
+      const { a, card, o, check } = await waiting();
+      await act(a.userId, card);
+      const [x, y] = [await left(card), await balanceOf(a.accountId)];
+      expect(await executeCheck(check), String(i)).toBe('FAILED');
+      expect([await left(card), await balanceOf(a.accountId), (await getOrder(o.id))!.status]).toEqual([x, y, 'UNPAID']);
+    }
+    await audit();
+  });
+  it('承認の後で切れても、もう一度の依頼で 2 重に払わずに終わる', async () => {
+    const { a, card, o, check } = await waiting();
+    hook.bank = () => 'fail';
+    expect(await executeCheck(check)).toBe('PENDING');
+    hook.bank = undefined;
+    await unpaid(card, o.id);
+    expect(await payOrder(a.userId, o.id)).toMatchObject({ result: 'PAID', already: false, remaining: 4220 });
+    const next = await waiting();
+    hook.bank = () => 'drop-after';
+    expect(await executeCheck(next.check)).toBe('DONE'); // 引き落としは済み、返事だけが切れた
+    hook.bank = undefined;
+    expect((await getCheck(next.check.id))!.check.unconfirmed).toBe(true);
+    expect(await payOrder(next.a.userId, next.o.id)).toMatchObject({ result: 'PAID', already: true, remaining: 4220 });
+    expect((await getCheck(next.check.id))!.check.unconfirmed).toBe(false);
+    expect((await returnOrder(next.o.id)).status).toBe('REFUNDED');
+    expect(await left(next.card)).toBe(5000);
+    await audit();
+  });
+});
+
 describe('返品', () => {
   it('カードに戻る。同じ返金の 2 回目と、払った額を超える返金では動かない', async () => {
     const { a, card } = await issued();
@@ -385,7 +552,7 @@ describe('返品', () => {
     await payOrder(a.userId, o.id);
     const { number } = (await getOrder(o.id))!;
     const jws = await Promise.all(Array.from({ length: 4 }, (_, i) => sign('hidamari', 'refund', o.id, { number, amount: 300, refundId: `refund-part-xxxxxxxxxxxx${i}` })));
-    const rs = await Promise.all([...jws.map((j) => post('/card/refund', j)), closeCard(a.userId).then(() => 'closed')]);
+    const rs = await Promise.all([...jws.map((j) => post('/card/refund', j)), closeCard(a.userId, card.id).then(() => 'closed')]);
     expect(rs.filter((r) => r === true)).toHaveLength(2);
     expect([await balanceOf(a.accountId), await left(card)]).toEqual([before - 780 + 600, 0]);
     await audit();
@@ -405,7 +572,7 @@ describe('返品', () => {
     const { a, before, card } = await issued();
     const o = await order(['hidamari-detergent']);
     await payOrder(a.userId, o.id);
-    await closeCard(a.userId);
+    await closeCard(a.userId, card.id);
     expect((await returnOrder(o.id)).status).toBe('REFUNDED');
     expect([await balanceOf(a.accountId), await remainingOf((await readCard(card.id))!)]).toEqual([before, 0]);
     expect((await linesOf(a.accountId, '2000-01-01', '2999-12-31', 1))[0]).toMatchObject({ description: '返金 ひだまり日用品店', amount: 780 });

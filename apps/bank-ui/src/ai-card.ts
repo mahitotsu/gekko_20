@@ -1,29 +1,40 @@
 import { $, bigMoney, canSay, dayLabel, el, errorText, money, say, signed, start } from './host.ts';
 
-type Status = 'PENDING' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSEDED' | 'ACTIVE' | 'STOPPED' | 'ENDED' | 'CLOSED';
+type PlanStatus = 'PENDING' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSEDED';
+type CardStatus = 'PLANNED' | 'ACTIVE' | 'STOPPED' | 'ENDED' | 'CLOSED';
 interface Card {
-  id: string; status: Status; total: number; perPayment: number; shops: string[]; lastDay: string; fromLast4: string; remaining?: number;
+  id: string; name: string; status: CardStatus; total: number; perPayment: number; approveOver?: number; approveText: string; shops: string[]; lastDay: string; remaining?: number;
   uses: { at: string; description: string; amount: number }[];
+}
+/** PLAN は、まとめて発行する手続き。LIVE は、発行したカードの今の状態で、1 枚なら操作でき、複数なら一覧にする */
+interface View {
+  id: string; phase: 'PLAN' | 'LIVE'; status?: PlanStatus; cards: Card[]; fromLast4: string; note: string;
   /** 画面が今の状態を読んだときだけ届く。口座番号の全桁は、会話には送らない */
   fromNumber?: string; waiting?: 'card' | 'resume'; phone?: boolean; approveUrl?: string;
 }
-const TITLE: Record<Status, string> = {
-  PENDING: 'AI 用カードの準備ができました', CANCELLED: '取り消しました', FAILED: '発行できませんでした', EXPIRED: '承認の期限が切れました', SUPERSEDED: 'この発行は使えません',
-  ACTIVE: 'AI 用カード', STOPPED: 'AI 用カード（停止中）', ENDED: 'AI 用カード（期限切れ）', CLOSED: 'AI 用カード（解約済み）',
+/** 1 枚しか持てなかったころの結果。古い会話に残っている */
+type Old = Omit<Card, 'status' | 'name' | 'approveText'> & { status: PlanStatus | CardStatus; fromLast4: string };
+const modern = (x: View | Old): View => {
+  if ('cards' in x) return x;
+  const live = ['ACTIVE', 'STOPPED', 'ENDED', 'CLOSED'].includes(x.status);
+  const card: Card = { ...x, name: x.shops.join('、'), approveText: '求めない', status: live ? x.status as CardStatus : 'PLANNED' };
+  return { id: x.id, phase: live ? 'LIVE' : 'PLAN', status: live ? undefined : x.status as PlanStatus, cards: [card], fromLast4: x.fromLast4, note: '' };
 };
-const NOTE: Record<Status, string> = {
-  PENDING: '', CANCELLED: 'お金は動いていません。', FAILED: '承認の時点で残高が足りないなどの理由で、発行できませんでした。お金は動いていません。', EXPIRED: 'お金は動いていません。もう一度用意すると、続けられます。',
-  SUPERSEDED: '新しい手続きを用意したので、こちらは承認できません。お金は動いていません。', ACTIVE: '', STOPPED: '支払いはできません。残りのお金はカードに残っています。', ENDED: '支払いはできません。解約すると、残額が普通預金に戻ります。', CLOSED: '残額は普通預金に戻しました。',
+const PLAN_TITLE: Record<PlanStatus, string> = { PENDING: 'AI 用カードの準備ができました', CANCELLED: '取り消しました', FAILED: '発行できませんでした', EXPIRED: '承認の期限が切れました', SUPERSEDED: 'この発行は使えません' };
+const PLAN_NOTE: Record<PlanStatus, string> = {
+  PENDING: '', CANCELLED: 'お金は動いていません。', FAILED: '残高が足りない、同じお店のカードがほかにあるなどの理由で、発行できませんでした。お金は動いていません。', EXPIRED: 'お金は動いていません。もう一度用意すると、続けられます。',
+  SUPERSEDED: '新しい手続きを用意したので、こちらは承認できません。お金は動いていません。',
 };
-let c: Card | undefined;
+const STATE: Record<CardStatus, string> = { PLANNED: '', ACTIVE: '', STOPPED: '停止中', ENDED: '期限切れ', CLOSED: '解約済み' };
+const CARD_NOTE: Record<CardStatus, string> = { PLANNED: '', ACTIVE: '', STOPPED: '支払いはできません。残りのお金はカードに残っています。', ENDED: '支払いはできません。解約すると、残額が普通預金に戻ります。', CLOSED: '残額は普通預金に戻しました。' };
+let c: View | undefined;
 let known = false; // サーバーで今の状態を確かめたか
 let closing = false; // 解約を、もう一度押して確かめているところか
 let timer: ReturnType<typeof setTimeout> | undefined;
 let checking = false;
-const issued = (s: Status) => s === 'ACTIVE' || s === 'STOPPED' || s === 'ENDED' || s === 'CLOSED';
 
-const app = start<Card>('gekko-ai-card', (first) => {
-  c = first; known = closing = false;
+const app = start<View | Old>('gekko-ai-card', (first) => {
+  c = modern(first); known = closing = false;
   // 会話を開き直すと、最初の結果から描き直される。今の状態を読むまで、ボタンは出さない
   render();
   if (app.getHostCapabilities()?.serverTools) void check();
@@ -37,28 +48,59 @@ function button(id: 'main' | 'second', label?: string, act?: () => void) {
   b.disabled = false;
   b.onclick = act ?? null;
 }
+const sum = (f: (x: Card) => number) => c!.cards.reduce((n, x) => n + f(x), 0);
+const left = (x: Card) => x.remaining ?? 0;
+function meter(e: HTMLElement, remaining: number, total: number) {
+  e.setAttribute('aria-label', `合計 ${money(total)}のうち、残り ${money(remaining)}`);
+  (e.firstElementChild as HTMLElement).style.width = `${Math.min(100, (remaining / total) * 100)}%`;
+}
+/** 1 枚分の囲み。発行の前は条件、一覧では残りを出す。呼び名の用途は銀行が守れないので、お店の名前を必ず添える */
+function block(x: Card, plan: boolean) {
+  const e = el('section', `card${plan || x.status === 'ACTIVE' ? '' : ' off'}`), top = el('div', 'top'), shops = el('div', 'shops', '');
+  top.append(el('span', '', x.name), el('span', 'num', plan ? money(x.total) : `残り ${money(left(x))}`));
+  shops.append(el('span', 'soft', '使えるお店'), x.shops.join('、'));
+  if (plan) {
+    const dl = el('dl');
+    for (const [k, v] of [['1 回の上限', money(x.perPayment)], ['1 件ごとの承認', x.approveText], ['使える期限', `${dayLabel(x.lastDay)}まで`]] as const) dl.append(el('dt', '', k), el('dd', '', v));
+    e.append(top, shops, dl);
+    return e;
+  }
+  const bar = el('div', 'meter'), foot = el('div', 'foot soft');
+  bar.setAttribute('role', 'img'); bar.append(el('i')); meter(bar, left(x), x.total);
+  foot.append(el('span', '', `合計 ${money(x.total)}のうち`), el('span', x.status === 'ACTIVE' ? '' : 'state', STATE[x.status] || `${dayLabel(x.lastDay)}まで`));
+  e.append(top, bar, shops, foot);
+  return e;
+}
 
 function render() {
   if (!c) return;
-  const x = c, live = issued(x.status), waiting = known && !!x.waiting;
-  $('title').textContent = known ? TITLE[x.status] : 'AI 用カード';
-  $('still').hidden = !(known && x.status === 'PENDING');
-  const open = live && x.status !== 'CLOSED';
-  $('label').textContent = open ? `残り（合計 ${money(x.total)}のうち）` : '合計の上限';
-  bigMoney($('amount'), open ? x.remaining ?? 0 : x.total);
-  $('meter').hidden = !open;
-  $('meter').setAttribute('aria-label', `合計 ${money(x.total)}のうち、残り ${money(x.remaining ?? 0)}`);
-  $('left').style.width = `${Math.min(100, ((x.remaining ?? 0) / x.total) * 100)}%`;
-  $('body').classList.toggle('off', x.status !== 'ACTIVE');
-  $('shops').textContent = x.shops.join('、');
-  $('per').textContent = money(x.perPayment);
-  $('until').textContent = `${dayLabel(x.lastDay)}まで`;
+  const x = c, plan = x.phase === 'PLAN', many = !plan && x.cards.length > 1, one = !plan && !many ? x.cards[0]! : undefined, waiting = known && !!x.waiting;
+  const state = one && STATE[one.status];
+  $('title').textContent = plan ? (known ? PLAN_TITLE[x.status!] : 'AI 用カード') : one ? `AI 用カード「${one.name}」${state ? `（${state}）` : ''}` : `AI 用カード ${x.cards.length} 枚`;
+  $('still').hidden = !(known && plan && x.status === 'PENDING');
+  const open = !plan && !x.cards.every((y) => y.status === 'CLOSED');
+  $('label').textContent = open ? `${many ? '全部の残り' : '残り'}（合計 ${money(sum((y) => (y.status === 'CLOSED' ? 0 : y.total)))}のうち）` : plan && x.cards.length > 1 ? `合計（${x.cards.length} 枚）` : '合計の上限';
+  bigMoney($('amount'), open ? sum(left) : sum((y) => y.total));
+  $('meter').hidden = !(open && one);
+  if (one) meter($('meter'), left(one), one.total);
+  $('body').classList.toggle('off', !!one && one.status !== 'ACTIVE');
+  $('cards').hidden = !!one;
+  $('cards').replaceChildren(...(one ? [] : x.cards.map((y) => block(y, plan))));
+  $('one').hidden = !one;
+  if (one) {
+    $('shops').textContent = one.shops.join('、');
+    $('per').textContent = money(one.perPayment);
+    $('ask').textContent = one.approveText;
+    $('until').textContent = `${dayLabel(one.lastDay)}まで`;
+  }
   // 引き落とし元は、承認の前に照らし合わせるためのもの
-  $('k2').hidden = $('from').hidden = live;
+  $('source').hidden = !plan;
   $('from').textContent = x.fromNumber ? `普通預金 ${x.fromNumber}` : known || !app.getHostCapabilities()?.serverTools ? `普通預金 …${x.fromLast4}` : '普通預金';
-  $('limit').hidden = !(x.status === 'PENDING' || x.status === 'ACTIVE' || waiting);
-  $('uses').hidden = !x.uses.length;
-  $('uses').replaceChildren(...x.uses.map((u) => {
+  $('limit').textContent = x.note;
+  $('limit').hidden = !x.note || !((plan && x.status === 'PENDING') || x.cards.some((y) => y.status === 'ACTIVE') || waiting);
+  const uses = one?.uses ?? [];
+  $('uses').hidden = !uses.length;
+  $('uses').replaceChildren(...uses.map((u) => {
     const li = el('li'), name = el('span', 'n', `${u.description} `);
     name.append(el('span', 'soft', `${dayLabel(u.at)} ${u.at.slice(11, 16)}`));
     li.append(name, el('span', 'num', signed(u.amount)));
@@ -69,31 +111,38 @@ function render() {
   $('main').className = '';
   button('main'); button('second');
   if (!known) return;
-  $('note').textContent = !waiting ? NOTE[x.status] : x.phone ? 'スマホの画面に通知しました。通知を押して承認すると、この画面が変わります。'
-    : `${x.waiting === 'resume' ? '停止を解除するには、銀行のページで承認します。' : ''}下のボタンを押すと、承認のページが新しいタブで開きます。スマホの画面を登録して開いておくと、通知から承認できます。`;
+  const active = x.cards.filter((y) => y.status === 'ACTIVE');
+  $('note').textContent = waiting ? (x.phone ? 'スマホの画面に通知しました。通知を押して承認すると、この画面が変わります。'
+    : `${x.waiting === 'resume' ? '停止を解除するには、銀行のページで承認します。' : ''}下のボタンを押すと、承認のページが新しいタブで開きます。スマホの画面を登録して開いておくと、通知から承認できます。`)
+    : plan ? PLAN_NOTE[x.status!] : one ? CARD_NOTE[one.status] : '1 枚だけの利用を見る、停止を解除する、解約するときは、カードの名前を会話で伝えてください。';
   if (waiting) {
     button('main', x.phone ? '通知が届かないときは、別のタブで承認する' : '銀行のページで承認する', () => void approve());
     if (x.phone) $('main').className = 'quiet';
   }
-  const close = () => button('second', closing ? '解約を確定する（元に戻せません）' : '解約して残額を戻す', () => { if (closing) void act('close_ai_card'); else { closing = true; render(); } });
-  if (x.status === 'PENDING') button('second', canSay(app) ? '修正する' : '取り消す', () => void revise());
-  else if (x.status === 'ACTIVE') { button('main', '停止する', () => void act('stop_ai_card')); $('main').className = 'sub'; close(); }
-  else if (x.status === 'STOPPED') { if (!waiting) button('main', '停止を解除する', () => void resume()); close(); }
-  else if (x.status === 'ENDED') close();
-  else if (canSay(app) && x.status !== 'SUPERSEDED' && x.status !== 'CLOSED') button('second', 'もう一度用意する', () => void say(app, `AI 用カードを、合計 ${money(x.total)}、1 回 ${money(x.perPayment)}まで、${x.shops.join('と')}で、もう一度用意して`));
+  const stop = (label: string) => { button('main', label, () => void change('stop', active)); $('main').className = 'sub'; };
+  const close = () => button('second', closing ? '解約を確定する（元に戻せません）' : '解約して残額を戻す', () => { if (closing) void change('close', [one!]); else { closing = true; render(); } });
+  if (plan) {
+    if (x.status === 'PENDING') button('second', canSay(app) ? '修正する' : '取り消す', () => void revise());
+    else if (canSay(app) && x.status !== 'SUPERSEDED') button('second', 'もう一度用意する', () => void say(app, `AI 用カードを、もう一度用意して。${x.cards.map((y) => `「${y.name}」は${y.shops.join('と')}で合計 ${money(y.total)}、1 回 ${money(y.perPayment)}まで、1 件ごとの承認は${y.approveText}`).join('。')}`));
+  } else if (many) { if (active.length) stop('すべて停止する'); }
+  else if (one!.status === 'ACTIVE') { stop('停止する'); close(); }
+  else if (one!.status === 'STOPPED') { if (!waiting) button('main', '停止を解除する', () => void resume()); close(); }
+  else if (one!.status === 'ENDED') close();
 }
 
-const shape = (x: Card) => JSON.stringify([x.status, x.waiting, x.phone, x.remaining, x.uses.length, x.approveUrl]);
-async function call(name: 'get_card_state' | 'cancel_ai_card' | 'prepare_card_resume'): Promise<string | undefined> {
-  const r = await app.callServerTool({ name, arguments: { id: c!.id } });
+const summary = (x: View) => x.phase + (x.status ?? '') + x.cards.map((y) => y.status).join();
+const shape = (x: View) => JSON.stringify([summary(x), x.waiting, x.phone, x.cards.map((y) => [y.remaining, y.uses.length]), x.approveUrl]);
+async function call(name: string, more: object = {}): Promise<string | undefined> {
+  const r = await app.callServerTool({ name, arguments: { id: c!.id, ...more } });
   if (r.isError || !r.structuredContent) return errorText(r as Parameters<typeof errorText>[0]);
-  const next = r.structuredContent as unknown as Card;
-  const changed = known && next.status !== c!.status;
+  // 発行が済んだ後も、手続きの ID のままで読み直せるので、ID は変えない
+  const next = { ...(r.structuredContent as unknown as View), id: c!.id };
+  const changed = known && summary(next) !== summary(c!);
   const redraw = !known || shape(next) !== shape(c!);
   c = next; known = true;
   if (changed) closing = false;
   if (redraw) render();
-  if (changed) await app.updateModelContext({ content: [{ type: 'text', text: `AI 用カードの今の状態: ${c.status === 'ACTIVE' ? '使える' : TITLE[c.status]}。${issued(c.status) && c.status !== 'CLOSED' ? `残り ${money(c.remaining ?? 0)}。` : ''}画面に表示済み。` }] }).catch(() => {});
+  if (changed) await app.updateModelContext({ content: [{ type: 'text', text: `AI 用カードの今の状態: ${next.phase === 'PLAN' ? PLAN_TITLE[next.status!] : next.cards.map((y) => `「${y.name}」は${STATE[y.status] || '使える'}${y.status === 'CLOSED' ? '' : `、残り ${money(left(y))}`}`).join('。')}。画面に表示済み。` }] }).catch(() => {});
   return undefined;
 }
 
@@ -115,17 +164,11 @@ async function busy(f: () => Promise<string | undefined>, failed: string) {
   if (why) { render(); $('error').textContent = why; }
   return !why;
 }
-const act = (name: 'stop_ai_card' | 'close_ai_card') => busy(async () => {
-  // 古い会話に残った画面から、作り直した別のカードを止めないように、先に今の状態を確かめる
-  const before = c!.status;
-  const lost = await call('get_card_state');
-  if (lost || c!.status !== before) return lost;
-  const r = await app.callServerTool({ name, arguments: {} });
-  return r.isError ? errorText(r as Parameters<typeof errorText>[0]) : call('get_card_state');
-}, name === 'stop_ai_card' ? '停止できませんでした。もう一度お試しください。' : '解約できませんでした。もう一度お試しください。');
+/** 画面に出ているカードだけを、ID で指して変える。作り直した別のカードには触れない */
+const change = (action: 'stop' | 'close', cards: Card[]) => busy(() => call('change_card', { cards: cards.map((x) => x.id), action }), action === 'stop' ? '停止できませんでした。もう一度お試しください。' : '解約できませんでした。もう一度お試しください。');
 
 async function resume() {
-  if (!(await busy(() => call('prepare_card_resume'), '用意できませんでした。もう一度お試しください。'))) return;
+  if (!(await busy(() => call('prepare_card_resume', { card: c!.cards[0]!.id }), '用意できませんでした。もう一度お試しください。'))) return;
   if (!c!.phone) await approve();
   void check();
 }

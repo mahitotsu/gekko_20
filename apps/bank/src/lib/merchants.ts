@@ -12,6 +12,8 @@ export const MERCHANTS: readonly Merchant[] = [
   { id: 'hidamari', name: 'ひだまり日用品店', category: '日用品' },
   { id: 'asatsuyu', name: 'あさつゆ食品', category: '食費' },
   { id: 'tsukiakari', name: 'つきあかり電器', category: 'その他' },
+  { id: 'koharu', name: 'こはる書房', category: '娯楽' },
+  { id: 'amayadori', name: 'あまやどり薬店', category: '医療' },
 ];
 export const MERCHANT_IDS = MERCHANTS.map((m) => m.id);
 export const merchantOf = (id: string) => MERCHANTS.find((m) => m.id === id);

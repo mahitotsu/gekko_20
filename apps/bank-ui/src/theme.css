@@ -23,6 +23,9 @@ header{position:relative;overflow:hidden;flex:none;padding:1rem 1.5rem;backgroun
 .facts{margin:0 0 1rem;padding-bottom:1rem;border-bottom:1px solid var(--rule);line-height:1.35;overflow-wrap:anywhere}.fact>span{display:block;color:var(--soft)}.fact b{font-size:1.5rem;font-weight:600}.fact div{margin-top:.25rem}.fact div b{font-variant-numeric:tabular-nums;letter-spacing:.04em}
 /* 照らし合わせる内容が 2 つ以上あるときは、1 つずつを少し小さくする */
 .many .fact+.fact{display:flex;justify-content:space-between;align-items:baseline;margin-top:.5rem}.many .fact b{font-size:1.25rem;word-break:auto-phrase}.limit{font-size:.9375rem;line-height:1.5;font-weight:600}#rows{display:contents}
+/* まとめて発行するカード。1 枚ずつ囲み、予算額とお店を大きくする */
+.card{padding:.75rem 1rem;border:1px solid var(--line);border-radius:var(--r)}.card+.card{margin-top:.75rem}.top{display:flex;justify-content:space-between;align-items:baseline;gap:0 1rem;flex-wrap:wrap}.card b{font-weight:600}.top b{font-size:1.25rem;font-variant-numeric:tabular-nums}
+.shops{margin-top:.25rem}.shops span{display:block;color:var(--soft);font-size:.875rem}.shops b{font-size:1.125rem;word-break:auto-phrase}.card dl{gap:.125rem 1rem;margin:.5rem 0 0;padding-top:.5rem;border-top:1px solid var(--rule)}
 @media (prefers-reduced-motion:reduce){.moon .gecko{transition:none}}
 main{display:flex;flex:1;flex-direction:column}section,form{display:flex;flex:1;flex-direction:column}
 section{padding:1.5rem 1.5rem 0}section>h1{margin:0 0 .75rem;font-size:1.375rem;line-height:1.4}section>h1:focus,.sky h1:focus{outline:0}p{margin:0 0 1rem}
@@ -34,6 +37,8 @@ dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.6rem 1rem;margin:0
 /* 条件の多い承認を縦の短い画面で開いたときも固定しない。条件を見ないまま承認できてしまうため */
 .many~.dock{padding-top:.5rem}
 @media (max-height:760px){.many~.dock{position:static}}
+/* カードの条件を承認するときは、窓の高さによらず、全部の条件を読み終えた先にボタンを置く */
+.facts:has(.card)~.dock{position:static}
 /* 入力欄がある画面では固定しない。狭い画面で、入力欄を隠すため */
 form .dock{position:static}
 button,a.button{display:inline-flex;align-items:center;justify-content:center;width:100%;min-height:48px;padding:.5rem 1rem;border:1px solid var(--accent);border-radius:var(--r);background:var(--accent);color:var(--on);font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer}

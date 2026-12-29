@@ -25,7 +25,7 @@ function build(): McpServer {
 
   server.registerTool('search_products', {
     title: '商品を探す',
-    description: `${MARKET}の商品を探す。お店は ${SHOPS.map((s) => s.name).join('、')}の 3 つ。実在しない店と商品で、実際には何も届かない。言葉を指定しなければ全部を返す。返すのは、商品名、価格、お店まで。商品名で足りれば、そのまま注文できる。説明が要るときは get_product で 1 つずつ見る。`,
+    description: `${MARKET}の商品を探す。お店は ${SHOPS.map((s) => s.name).join('、')}の ${SHOPS.length} つ。実在しない店と商品で、実際には何も届かない。言葉を指定しなければ全部を返す。返すのは、商品名、価格、お店まで。商品名で足りれば、そのまま注文できる。説明が要るときは get_product で 1 つずつ見る。`,
     inputSchema: z.object({
       query: z.string().max(50).optional().describe('商品名に含まれる言葉。空白で区切ると、どれかを含む商品を返す'),
       shop: z.enum(SHOPS.map((s) => s.name)).optional().describe('お店を絞るとき'),

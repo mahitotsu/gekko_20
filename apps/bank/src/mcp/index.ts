@@ -4,7 +4,7 @@ import { CLIENT_CAPABILITIES_META_KEY, McpServer, ResourceTemplate, createMcpHan
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
 import { accountOf, balanceOf, linesOf, type Account } from '../lib/bank.ts';
-import { openCardOf, remainingOf } from '../lib/cards.ts';
+import { openCardsOf, remainingOf } from '../lib/cards.ts';
 import { env } from '../lib/db.ts';
 import { fromResponse, toRequest, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
 import { BANKS, MAX_AMOUNT, TransferError, balanceAfter, cancelTransfer, getTransfer, payeesOf, phoneActive, prepareTransfer, rememberPayee, type Bank, type Payee, type Transfer, type TransferStatus } from '../lib/transfers.ts';
@@ -74,9 +74,10 @@ function build(ctx: McpRequestContext): McpServer {
     const asOf = nowJst();
     const today = asOf.slice(0, 10);
     const from = addMonths(today, -1);
-    const [balance, lines, aiCard] = await Promise.all([
-      balanceOf(a.accountId), linesOf(a.accountId, from, today), openCardOf(userId).then((c) => c && remainingOf(c)),
+    const [balance, lines, cards] = await Promise.all([
+      balanceOf(a.accountId), linesOf(a.accountId, from, today), openCardsOf(userId).then((cs) => Promise.all(cs.map(remainingOf))),
     ]);
+    const aiCard = cards.length ? cards.reduce((n, x) => n + x, 0) : undefined, aiCards = cards.length;
     // 日ごとの終わりの残高。明細は新しい順なので、各日の最初の 1 件がその日の終わりに当たる
     const ends = new Map<string, number>();
     for (const l of lines) if (!ends.has(l.at.slice(0, 10))) ends.set(l.at.slice(0, 10), l.balance);
@@ -85,9 +86,9 @@ function build(ctx: McpRequestContext): McpServer {
     let last = oldest ? oldest.balance - oldest.amount : balance;
     for (let d = from; d <= today; d = addDays(d, 1)) { last = ends.get(d) ?? last; days.push({ day: d, balance: last }); }
     const top = lines.filter((l) => l.amount > 0).sort((x, y) => y.amount - x.amount)[0];
-    const data = { last4: a.number.slice(-4), balance, asOf, from, days, topDeposit: top && { day: top.at.slice(0, 10), category: top.category }, aiCard, ...totals(lines) };
+    const data = { last4: a.number.slice(-4), balance, asOf, from, days, topDeposit: top && { day: top.at.slice(0, 10), category: top.category }, aiCard, aiCards, ...totals(lines) };
     return {
-      content: [{ type: 'text' as const, text: `普通預金（末尾 ${data.last4}）の残高は ${yen(balance)} です（${asOf.replace('T', ' ')} 時点）。${aiCard === undefined ? '' : `ほかに、AI 用カードに ${yen(aiCard)} を取り分けてある。`}この 1 か月（${from} から今日まで）の入金の合計は ${yen(data.in)}、出金の合計は ${yen(data.out)}。画面に表示済み。` }],
+      content: [{ type: 'text' as const, text: `普通預金（末尾 ${data.last4}）の残高は ${yen(balance)} です（${asOf.replace('T', ' ')} 時点）。${aiCard === undefined ? '' : `ほかに、AI 用カード${aiCards > 1 ? ` ${aiCards} 枚` : ''}に ${yen(aiCard)} を取り分けてある。`}この 1 か月（${from} から今日まで）の入金の合計は ${yen(data.in)}、出金の合計は ${yen(data.out)}。画面に表示済み。` }],
       structuredContent: data,
     };
   });

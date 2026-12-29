@@ -7,6 +7,9 @@
 .meter{height:10px;margin-top:.5rem;border:1px solid var(--rule);border-radius:var(--r);overflow:hidden}.meter i{display:block;height:100%;background:var(--accent)}.off .meter i{background:var(--soft)}
 /* 承認の前に照らし合わせるお店と 1 回の上限は、金額の次に大きくする */
 .fact{margin-top:.75rem;overflow-wrap:anywhere}.fact>*{display:block}.fact b{font-size:1.125rem;font-weight:600;line-height:1.35;word-break:auto-phrase}
+/* 複数のカード。まとめて承認するときは条件を、一覧では残りを、1 枚ずつ囲んで並べる */
+#cards{display:grid;gap:.5rem;margin-top:.75rem}.card{padding:.625rem .75rem;border:1px solid var(--rule);border-radius:var(--r)}.top{display:flex;justify-content:space-between;align-items:baseline;gap:.25rem 1rem;flex-wrap:wrap;font-size:1rem;font-weight:600;overflow-wrap:anywhere}
+.card .shops{margin-top:.25rem;font-weight:600;overflow-wrap:anywhere;word-break:auto-phrase}.card .shops .soft{margin-right:.5rem;font-weight:400}.card dl{gap:.125rem 1rem;margin-top:.5rem;padding-top:.5rem}.card .meter{height:8px}.card .foot{display:flex;justify-content:space-between;gap:.125rem 1rem;flex-wrap:wrap;margin-top:.375rem}.state{color:var(--ink);font-weight:600}
 #limit{margin:.75rem 0 0}
 #uses{margin:.75rem 0 0;padding:.75rem 0 0;border-top:1px solid var(--rule);list-style:none}#uses li{display:flex;justify-content:space-between;gap:1rem}#uses li+li{margin-top:.35rem}#uses .n{overflow-wrap:anywhere}#uses .n .soft{display:inline-block}
 .act .quiet{order:1;flex-basis:100%}#note{margin:.75rem 0 0}#note:empty{display:none}
@@ -15,9 +18,11 @@
 <div id="wait" class="wait" aria-hidden="true"></div>
 <div id="body" hidden><div id="still" class="still" hidden>まだお金は動いていません</div>
 <div class="soft label" id="label"></div><div class="big" id="amount"></div><div class="meter" id="meter" role="img" hidden><i id="left"></i></div>
-<div class="fact"><span class="soft">使えるお店</span><b id="shops"></b></div><div class="fact"><span class="soft">1 回の上限</span><b id="per" class="num"></b></div>
-<dl><dt>使える期限</dt><dd id="until"></dd><dt id="k2">引き落とし元</dt><dd id="from"></dd></dl>
-<p id="limit">この範囲の支払いでは、銀行はあなたに承認を求めません。Claude の確認も省くには、Claude にそう伝えてください。何を買うかは、銀行では確かめません。</p>
+<div id="cards" hidden></div>
+<div id="one" hidden><div class="fact"><span class="soft">使えるお店</span><b id="shops"></b></div><div class="fact"><span class="soft">1 回の上限</span><b id="per" class="num"></b></div>
+<dl><dt>1 件ごとの承認</dt><dd id="ask"></dd><dt>使える期限</dt><dd id="until"></dd></dl></div>
+<dl id="source"><dt>引き落とし元</dt><dd id="from"></dd></dl>
+<p id="limit"></p>
 <ul id="uses" aria-label="最近の利用" hidden></ul>
 <p id="note" class="soft" role="status"></p><button id="phone" class="quiet" hidden>スマホの画面を開く</button><div class="act" id="act"><button id="main" hidden></button><button id="second" class="sub" hidden></button></div></div><p id="error" role="alert"></p>
 <script>/*__SCRIPT__*/</script></body></html>

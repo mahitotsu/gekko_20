@@ -1,10 +1,10 @@
-/** 承認できる手続きを、その人が最後に用意した 1 件だけにする。振込、カードの発行、停止の解除で共通に使う */
+/** 承認できる手続きを、その人が最後に用意した 1 件だけにする。振込、カードの発行、停止の解除、カードの支払いで共通に使う */
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { db, env, now } from './db.ts';
 
 /** 用意してから承認できる時間 */
 export const APPROVAL_TTL = 5 * 60;
-export type ApprovalKind = 'transfer' | 'card' | 'resume';
+export type ApprovalKind = 'transfer' | 'card' | 'resume' | 'payment';
 /** SUPERSEDED は、新しい手続きを用意したために使えなくなったもの */
 export type ApprovalStatus = 'PENDING' | 'DONE' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSEDED';
 

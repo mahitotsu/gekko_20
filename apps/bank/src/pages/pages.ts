@@ -33,7 +33,7 @@ ${js}</script>`;
 const closeButton = (label: string) => `<button type="button" class="sub" data-close>${label}</button>`;
 
 export const loginPage = (uid: string, clientName: string) => layout('接続', sky(`${clientName} をゲッコー銀行に接続します`), `
-<section><p>接続すると、会話の中で残高や明細を見たり、振込や AI 用カードを用意したりできます。振込は毎回、AI 用カードは発行するときに、あなたのパスキーで承認します。</p>
+<section><p>接続すると、会話の中で残高や明細を見たり、振込や AI 用カードを用意したりできます。振込は毎回、AI 用カードは発行するときと、決めた額を超えて払うときに、あなたのパスキーで承認します。</p>
 <p class="fine">技術検証用のダミーです。本物の個人情報は入力しないでください。初めての方は、口座の開設（申告、模擬の本人確認、パスキーの登録）に進んでください。</p>
 <div class="dock">${MSG}<button id="login">パスキーでログインして接続</button>
 <a class="button sub" id="open" href="/interaction/${esc(uid)}/open">口座を開設する</a></div></section>${script(`
@@ -73,11 +73,12 @@ try{location.href=(await post(base+'/verify',r)).next}catch(e){msg('');throw e}}
 `)}`);
 
 const factsHtml = (v: ApproveView) => v.facts.map((f) => `<div class="fact"><span>${esc(f.label)}</span><b>${esc(f.name)}</b>${f.number ? `<div><span>${esc(f.detail ?? '')}</span> <b>${esc(f.number)}</b></div>` : ''}</div>`).join('');
+const cardsHtml = (v: ApproveView) => (v.cards ?? []).map((c) => `<div class="card"><div class="top"><b>${esc(c.name)}</b><b>${c.amount.toLocaleString('ja-JP')}円</b></div><div class="shops"><span>使えるお店</span><b>${esc(c.shops)}</b></div><dl>${c.rows.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join('')}</dl></div>`).join('');
 const rowsHtml = (v: ApproveView) => v.rows.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join('');
 /** 承認の中身。タブで開くページと、「スマホ」の小窓で共通に使う */
 const approval = (v: ApproveView, ok: string, close: string) => ({
   header: sky(v.heading, v.amount, 'heading', v.prefix),
-  body: `<section><div id="facts" class="facts${v.facts.length > 1 ? ' many' : ''}">${factsHtml(v)}</div>
+  body: `<section><div id="facts" class="facts${v.facts.length > 1 || v.cards ? ' many' : ''}">${factsHtml(v)}${cardsHtml(v)}</div>
 <p id="limit" class="limit"${v.note ? '' : ' hidden'}>${esc(v.note ?? '')}</p>
 <dl><div id="rows">${rowsHtml(v)}</div><dt id="k">承認の期限</dt><dd id="v">あと約${v.minutes}分</dd></dl>
 <p id="after" hidden></p><div class="dock">${MSG}<button id="ok">${ok}</button>${close}</div></section>`,
@@ -153,7 +154,9 @@ const make=(tag,text,...inner)=>{const e=document.createElement(tag);e.append(te
 const down=(why)=>{const had=open;open=paid=false;root=document;sheet.classList.remove('up');sheet.hidden=true;behind.forEach(e=>e.inert=false);news(why??'');title('スマホ');if(had)$('#waiting').focus()};
 const up=()=>{hush();if(!now||open&&!paid)return;const t=now;open=true;paid=false;notice.hidden=true;sheet.replaceChildren($('#approval').content.cloneNode(true));root=sheet;sheet.scrollTop=0;
 q('#heading').textContent=t.heading;q('#prefix').textContent=t.prefix;q('#amount').textContent=t.amount.toLocaleString('ja-JP');
-q('#facts').classList.toggle('many',t.facts.length>1);q('#facts').replaceChildren(...t.facts.map(f=>{const d=make('div','',make('span',f.label),make('b',f.name));d.className='fact';if(f.number)d.append(make('div','',make('span',f.detail),' ',make('b',f.number)));return d}));
+q('#facts').classList.toggle('many',t.facts.length>1||!!t.cards);q('#facts').replaceChildren(...t.facts.map(f=>{const d=make('div','',make('span',f.label),make('b',f.name));d.className='fact';if(f.number)d.append(make('div','',make('span',f.detail),' ',make('b',f.number)));return d}),...(t.cards??[]).map(c=>{
+const box=(cls,...inner)=>{const d=make('div','',...inner);d.className=cls;return d};
+return box('card',box('top',make('b',c.name),make('b',c.amount.toLocaleString('ja-JP')+'円')),box('shops',make('span','使えるお店'),make('b',c.shops)),make('dl','',...c.rows.flatMap(([k,v])=>[make('dt',k),make('dd',v)])))}));
 q('#limit').hidden=!t.note;q('#limit').textContent=t.note??'';q('#rows').replaceChildren(...t.rows.flatMap(([k,v])=>[make('dt',k),make('dd',v)]));q('#v').textContent='あと約'+t.minutes+'分';
 q('#ok').onclick=()=>{working=true;busy(async()=>{await approve(t.id,t.done,t.after,'閉じる');paid=true;done=t.id;now=undefined}).finally(()=>{working=false})};
 q('#later').onclick=()=>{down(now?CALL:'');notice.hidden=!now};

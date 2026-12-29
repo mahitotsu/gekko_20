@@ -2,10 +2,11 @@
 <html lang="ja"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width,initial-scale=1"><title>利用のお知らせ</title><style>
 /*__CARD__*/
 .shop{margin-top:.5rem;font-size:1.125rem;font-weight:600;line-height:1.35;overflow-wrap:anywhere}#still{margin:.5rem 0 0;font-weight:600}#why{margin:.25rem 0 0}#why:empty{display:none}#order{overflow-wrap:anywhere}
+.act .quiet{order:1;flex-basis:100%}#note{margin:.75rem 0 0}#note:empty{display:none}#k5,#card{overflow-wrap:anywhere}
 </style></head><body>
 <div class="head"><h1 id="title">AI 用カードの利用</h1><span class="soft bank"><!--MARK-->ゲッコー銀行（ダミー）</span></div>
 <div id="wait" class="wait" aria-hidden="true"></div>
 <div id="body" hidden><div class="shop" id="shop"></div><div class="big" id="amount"></div>
 <p id="still" hidden>お金は動いていません</p><p id="why"></p>
-<dl id="rows"><dt id="k1">日時</dt><dd id="at"></dd><dt id="k2">カードの残り</dt><dd id="left"></dd><dt id="k3">取引番号</dt><dd id="number"></dd><dt id="k4">注文番号</dt><dd id="order"></dd></dl></div><p id="error" role="alert"></p>
+<dl id="rows"><dt id="k1">日時</dt><dd id="at"></dd><dt id="k5">AI 用カード</dt><dd id="card"></dd><dt id="k2">カードの残り</dt><dd id="left"></dd><dt id="k3">取引番号</dt><dd id="number"></dd><dt id="k4">注文番号</dt><dd id="order"></dd></dl><p id="note" class="soft" role="status"></p><button id="phone" class="quiet" hidden>スマホの画面を開く</button><div class="act" id="act" hidden><button id="main"></button><button id="second" class="sub">やめる</button></div></div><p id="error" role="alert"></p>
 <script>/*__SCRIPT__*/</script></body></html>
