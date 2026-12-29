@@ -8,6 +8,7 @@ import { CardError, NO_CARDS, cancelPlan, closeCard, getPlan, getResume, openCar
 import { env } from '../lib/db.ts';
 import { latestApproval } from '../lib/approvals.ts';
 import { MERCHANTS, shopNames } from '../lib/merchants.ts';
+import { approvalFact, cardFact, factsText } from '../lib/notices.ts';
 import { cancelCheck, checkResult, payOrder, usesOf } from '../lib/payments.ts';
 import { phoneActive } from '../lib/transfers.ts';
 import { approveText, dayText, noteFor } from '../pages/views.ts';
@@ -174,7 +175,9 @@ export function registerAiCard(server: McpServer, userId: string, noAccount: str
     const one = cards.length === 1, live = await Promise.all(cards.map((c) => liveCard(c, one ? 20 : 3)));
     const text = live.map((x, i) => `「${x.name}」: ${STATE[x.status]}。残り ${yen(x.remaining)}（使った額 ${yen(x.total - x.remaining)}）。${limitText(cards[i]!)}。${x.uses.length ? `最近の利用（返金はマイナス）: ${x.uses.map((u) => `${u.at.replace('T', ' ')} ${u.description} ${yen(-u.amount)}`).join('、')}` : '利用はまだない'}`);
     const sum = one ? '' : `AI 用カードは ${live.length} 枚。残りの合計は ${yen(live.reduce((n, c) => n + c.remaining, 0))}、取り分けた合計は ${yen(live.reduce((n, c) => n + c.total, 0))}。`;
-    return { ...say([`${sum}画面に表示済み。`, ...text].join('\n')), structuredContent: liveView(live.map((c) => ({ ...c, uses: c.uses.slice(0, 3) })), a.number.slice(-4)) };
+    // 期限が過ぎたカードの残額は、上の状態にもう書いてある
+    const today = todayJst(), facts = [await approvalFact(await latestApproval(userId)), ...live.filter((c) => c.status !== 'ENDED').map((c) => cardFact(c, today))];
+    return { ...say([`${sum}画面に表示済み。`, ...text].join('\n') + factsText(facts)), structuredContent: liveView(live.map((c) => ({ ...c, uses: c.uses.slice(0, 3) })), a.number.slice(-4)) };
   }));
 
   server.registerTool('stop_ai_card', {
@@ -207,13 +210,15 @@ export function registerAiCard(server: McpServer, userId: string, noAccount: str
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }, _meta: { ui: { resourceUri: PAYMENT } },
   }, guard(async ({ orderId }) => {
     if (!(await accountOf(userId))) return error(noAccount);
-    const r = await payOrder(userId, orderId);
+    const { cardId, ...r } = await payOrder(userId, orderId);
     const by = r.card ? `AI 用カード「${r.card}」` : 'AI 用カード';
     const text = r.result === 'PAID' ? `${r.already ? 'この注文は支払い済み。2 重には引き落としていない。' : ''}${r.shop}に ${yen(r.amount)} を支払った。${by}の残りは ${yen(r.remaining)}。${r.number ? `取引番号は ${r.number}。` : ''}`
       : r.result === 'UNCONFIRMED' ? `${r.shop}への ${yen(r.amount)} を引き落とした${r.number ? `（取引番号 ${r.number}）` : ''}が、お店が受け取ったかを確かめられない。同じ注文 ID で pay_order をもう一度呼ぶと、2 重に払わずに完了する。`
         : r.result === 'NEEDS_APPROVAL' ? `まだ支払っておらず、お金は動いていない。${r.shop}への ${yen(r.amount)} は、${by}の決まり（1 件ごとの承認は${approveText(r.approveOver)}）で、利用者の承認が要る。利用者が 5 分以内に、画面のボタンから銀行のページに進むか、開いていれば「スマホ」の画面で承認すると、銀行がそのまま支払う。承認が済むまで、ほかの支払いや振込を用意しない。用意すると、この承認は使えなくなる。`
           : `支払いを断った。お金は動いていない。理由: ${r.reason}（${r.shop}、${yen(r.amount)}）回り道をせず、この理由を利用者に伝える。`;
-    return { ...say(`${text}画面に表示済み。`), structuredContent: { ...r } };
+    const used = cardId ? await readCard(cardId) : undefined;
+    const facts = used && used.status !== 'CLOSED' ? [cardFact({ ...termsOf(used), status: used.status, remaining: await remainingOf(used) }, todayJst())] : [];
+    return { ...say(`${text}画面に表示済み。${factsText(facts)}`), structuredContent: r };
   }));
 
   // ここから下は画面だけが使う。この指定は守りにならないので、持ち主かどうかを毎回確かめる

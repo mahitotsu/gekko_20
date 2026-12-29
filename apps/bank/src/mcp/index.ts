@@ -3,12 +3,16 @@ import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@model
 import { CLIENT_CAPABILITIES_META_KEY, McpServer, ResourceTemplate, createMcpHandler, inputRequired, inputResponse, type McpRequestContext } from '@modelcontextprotocol/server';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
+import { activityOf, isIncome, type Sum, type Totals } from '../lib/activity.ts';
+import { latestApproval } from '../lib/approvals.ts';
 import { accountOf, balanceOf, linesOf, type Account } from '../lib/bank.ts';
 import { openCardsOf, remainingOf } from '../lib/cards.ts';
 import { env } from '../lib/db.ts';
+import { GUIDE, guideText } from '../lib/guide.ts';
 import { fromResponse, toRequest, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
+import { approvalFact, cardFact, factsText } from '../lib/notices.ts';
 import { BANKS, MAX_AMOUNT, TransferError, balanceAfter, cancelTransfer, getTransfer, payeesOf, phoneActive, prepareTransfer, rememberPayee, type Bank, type Payee, type Transfer, type TransferStatus } from '../lib/transfers.ts';
-import { addDays, addMonths, lastDayOf, monthOf, nowJst, todayJst, SAMPLE_MONTHS, type Line } from '@gekko/core';
+import { addDays, addMonths, lastDayOf, monthOf, nowJst, todayJst, SAMPLE_MONTHS } from '@gekko/core';
 import { registerAiCard } from './ai-card.ts';
 import { BALANCE, SCREENS, TRANSACTIONS, TRANSFER, screenOf } from './screens.ts';
 import icon from '../../dist/icon.txt';
@@ -23,15 +27,14 @@ const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: f
 const yen = (n: number) => `${n.toLocaleString('ja-JP')}円`;
 const error = (text: string) => ({ isError: true, content: [{ type: 'text' as const, text }] });
 const NO_ACCOUNT = '口座がまだありません。コネクタの設定でゲッコー銀行を一度切断し、もう一度接続すると、口座開設に進めます。';
-const totals = (lines: Line[]) => ({
-  in: lines.reduce((s, l) => s + Math.max(l.amount, 0), 0), out: lines.reduce((s, l) => s + Math.max(-l.amount, 0), 0),
-});
-/** 分類ごとの合計。多い順 */
-const byCategory = (lines: Pick<Line, 'category' | 'amount'>[], sign: 1 | -1) => {
-  const m = new Map<string, number>();
-  for (const l of lines) if (l.amount * sign > 0) m.set(l.category, (m.get(l.category) ?? 0) + Math.abs(l.amount));
-  return [...m].sort((x, y) => y[1] - x[1]).map(([category, amount]) => ({ category, amount }));
-};
+const sums = (xs: Sum[]) => xs.map((c) => `${c.category} ${yen(c.amount)}`).join('、') || 'なし';
+/** 合計に何を入れ、何を入れていないか。当てはまるものだけを書く */
+const totalsText = (t: Totals) => [
+  `入金の合計は ${yen(t.in)}、出金の合計は ${yen(t.out)}${t.cardSpent ? `（うち AI 用カードでの買い物 ${yen(t.cardSpent)}）` : ''}。`,
+  t.setAside && `AI 用カードへの取り分け ${yen(t.setAside)} は、出金に入れていない。`,
+  t.returned && `AI 用カードから普通預金への戻し ${yen(t.returned)} は、入金に入れていない。`,
+  t.refunded && `AI 用カードでの買い物の返金 ${yen(t.refunded)} は、入金に入れず、出金からも引いていない。`,
+].filter(Boolean).join('');
 /** Claude に渡す振込先。口座番号は下 4 桁だけにする */
 const payeeRows = (ps: Payee[]) => ps.map((p) => `${p.payeeId} ${p.name}（${p.bank} 末尾 ${p.number.slice(-4)}）`);
 const publicTransfer = (t: Transfer, status: TransferStatus, balance: number | undefined) => ({
@@ -74,10 +77,11 @@ function build(ctx: McpRequestContext): McpServer {
     const asOf = nowJst();
     const today = asOf.slice(0, 10);
     const from = addMonths(today, -1);
-    const [balance, lines, cards] = await Promise.all([
-      balanceOf(a.accountId), linesOf(a.accountId, from, today), openCardsOf(userId).then((cs) => Promise.all(cs.map(remainingOf))),
+    const open = await openCardsOf(userId);
+    const [balance, { lines, totals }, cards, approval] = await Promise.all([
+      balanceOf(a.accountId), activityOf(a, from, today, open), Promise.all(open.map(async (c) => ({ ...c, remaining: await remainingOf(c) }))), latestApproval(userId).then(approvalFact),
     ]);
-    const aiCard = cards.length ? cards.reduce((n, x) => n + x, 0) : undefined, aiCards = cards.length;
+    const aiCard = cards.length ? cards.reduce((n, c) => n + c.remaining, 0) : undefined, aiCards = cards.length;
     // 日ごとの終わりの残高。明細は新しい順なので、各日の最初の 1 件がその日の終わりに当たる
     const ends = new Map<string, number>();
     for (const l of lines) if (!ends.has(l.at.slice(0, 10))) ends.set(l.at.slice(0, 10), l.balance);
@@ -85,10 +89,10 @@ function build(ctx: McpRequestContext): McpServer {
     const days: { day: string; balance: number }[] = [];
     let last = oldest ? oldest.balance - oldest.amount : balance;
     for (let d = from; d <= today; d = addDays(d, 1)) { last = ends.get(d) ?? last; days.push({ day: d, balance: last }); }
-    const top = lines.filter((l) => l.amount > 0).sort((x, y) => y.amount - x.amount)[0];
-    const data = { last4: a.number.slice(-4), balance, asOf, from, days, topDeposit: top && { day: top.at.slice(0, 10), category: top.category }, aiCard, aiCards, ...totals(lines) };
+    const top = lines.filter(isIncome).sort((x, y) => y.amount - x.amount)[0];
+    const data = { last4: a.number.slice(-4), balance, asOf, from, days, topDeposit: top && { day: top.at.slice(0, 10), category: top.category }, aiCard, aiCards, ...totals };
     return {
-      content: [{ type: 'text' as const, text: `普通預金（末尾 ${data.last4}）の残高は ${yen(balance)} です（${asOf.replace('T', ' ')} 時点）。${aiCard === undefined ? '' : `ほかに、AI 用カード${aiCards > 1 ? ` ${aiCards} 枚` : ''}に ${yen(aiCard)} を取り分けてある。`}この 1 か月（${from} から今日まで）の入金の合計は ${yen(data.in)}、出金の合計は ${yen(data.out)}。画面に表示済み。` }],
+      content: [{ type: 'text' as const, text: `普通預金（末尾 ${data.last4}）の残高は ${yen(balance)} です（${asOf.replace('T', ' ')} 時点）。${aiCard === undefined ? '' : `ほかに、AI 用カード${aiCards > 1 ? ` ${aiCards} 枚` : ''}に ${yen(aiCard)} を取り分けてある。`}この 1 か月（${from} から今日まで）の${totalsText(totals)}画面に表示済み。${factsText([approval, ...cards.map((c) => cardFact(c, today))])}` }],
       structuredContent: data,
     };
   });
@@ -106,16 +110,16 @@ function build(ctx: McpRequestContext): McpServer {
     if (wanted && !months.includes(wanted)) return `${wanted} の明細はありません。${months[0]} から ${months.at(-1)} までを指定してください。`;
     const [newest] = wanted ? [] : await linesOf(a.accountId, `${months[0]}-01`, lastDayOf(months.at(-1)!), 1);
     const month = wanted ?? monthOf(newest?.at ?? todayJst());
-    const all = await linesOf(a.accountId, `${month}-01`, lastDayOf(month));
-    const lines = all.filter((l) => direction === 'all' || (direction === 'in' ? l.amount > 0 : l.amount < 0))
-      .map(({ journalId: _, ...l }) => l);
-    const sum = totals(all);
+    const { lines: all, cardLines, totals, spent, earned } = await activityOf(a, `${month}-01`, lastDayOf(month), await openCardsOf(userId));
+    const wantedOnly = (l: { amount: number }) => direction === 'all' || (direction === 'in' ? l.amount > 0 : l.amount < 0);
+    const lines = all.filter(wantedOnly).map(({ journalId: _, ...l }) => l), bought = cardLines.filter(wantedOnly);
     // 月の切り替えに出すのは、直近の 4 か月まで
     const recent = months.slice(-4);
     return {
-      data: { last4: a.number.slice(-4), month, months: recent.includes(month) ? recent : [month, ...recent], direction, ...sum, categories: byCategory(all, direction === 'in' ? 1 : -1), lines },
-      summary: `普通預金（末尾 ${a.number.slice(-4)}）の ${month} の明細 ${lines.length} 件。入金の合計 ${yen(sum.in)}、出金の合計 ${yen(sum.out)}。`,
-      rows: ['日付、内容、分類、金額、残高の順。', ...lines.map((l) => `${l.at.slice(0, 10)} ${l.description} ${l.category} ${l.amount} ${l.balance}`)],
+      data: { last4: a.number.slice(-4), month, months: recent.includes(month) ? recent : [month, ...recent], direction, ...totals, categories: direction === 'in' ? earned : spent, lines },
+      summary: `普通預金（末尾 ${a.number.slice(-4)}）の ${month} の明細 ${lines.length} 件。${totalsText(totals)}`, spent, earned,
+      rows: ['日付、内容、分類、金額、残高の順。', ...lines.map((l) => `${l.at.slice(0, 10)} ${l.description} ${l.category} ${l.amount} ${l.balance}`),
+        ...(bought.length ? [`AI 用カードでの買い物と返金 ${bought.length} 件。普通預金の明細には載らない。日付、内容、分類、金額の順。`, ...bought.map((l) => `${l.at.slice(0, 10)} ${l.description} ${l.category} ${l.amount}`)] : [])],
     };
   };
 
@@ -140,8 +144,7 @@ function build(ctx: McpRequestContext): McpServer {
   }, async ({ month, direction }) => {
     const r = await readMonth(month, direction);
     if (typeof r === 'string') return error(r);
-    const list = (sign: 1 | -1) => byCategory(r.data.lines, sign).map((c) => `${c.category} ${yen(c.amount)}`).join('、') || 'なし';
-    const text = [`${r.summary}利用者には見えていない。`, `出金の分類ごとの合計（多い順）: ${list(-1)}`, `入金の分類ごとの合計（多い順）: ${list(1)}`, ...r.rows].join('\n');
+    const text = [`${r.summary}利用者には見えていない。`, `出金の分類ごとの合計（多い順）: ${sums(r.spent)}`, `入金の分類ごとの合計（多い順）: ${sums(r.earned)}`, ...r.rows].join('\n');
     return { content: [{ type: 'text' as const, text }] };
   });
 
@@ -258,6 +261,13 @@ function build(ctx: McpRequestContext): McpServer {
   });
 
   registerAiCard(server, userId, NO_ACCOUNT);
+
+  server.registerTool('read_guide', {
+    title: '使い方を調べる',
+    description: 'ゲッコー銀行でできること、手順、上限、頼み方の例の説明を、画面を出さずに調べる。topic を指定しなければ、話題の一覧を返す。口座の情報は返さない。',
+    inputSchema: z.object({ topic: z.enum(Object.keys(GUIDE) as [string, ...string[]]).optional().describe(`話題。${Object.entries(GUIDE).map(([k, t]) => `${k} は${t.title}`).join('、')}`) }),
+    annotations: READ_ONLY,
+  }, async ({ topic }) => ({ content: [{ type: 'text' as const, text: guideText(topic) }] }));
 
   // 画面だけが使う。残高と明細の画面に、自分の口座番号を全桁で出すため。Claude が受け取る get_balance と list_transactions の結果には入れない
   registerAppTool(server, 'get_account_number', {

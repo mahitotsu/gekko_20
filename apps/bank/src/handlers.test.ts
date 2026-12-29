@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { CreateTableCommand } from '@aws-sdk/client-dynamodb';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { todayJst } from '@gekko/core';
 import { savePasskey } from './auth/store.ts';
 import { accountOf, balanceOf, openAccount } from './lib/bank.ts';
 import { db } from './lib/db.ts';
@@ -237,6 +238,52 @@ describe('入り口から通しで', () => {
     expect((await visit('GET', `/approve/${t.structuredContent.id}`)).text).toContain('新しい手続きを用意したため、この振込は承認できません');
     expect((await a.call('cancel_ai_card', { id: c.structuredContent.id })).structuredContent.status).toBe('CANCELLED');
     expect((await visit('GET', `/approve/${c.structuredContent.id}`)).status).toBe(409);
+  });
+  it('残高、明細、文字の 3 つで合計が一致し、今当てはまる事実だけを添える', async () => {
+    const [a, b] = [await person('辛'), await person('壬')], number = (await accountOf(a.userId))!.number, month = todayJst().slice(0, 7);
+    const FACTS = '今、当てはまること', quiet = said(await a.call('get_balance'));
+    expect(quiet).not.toMatch(/当てはまること|AI 用カード/);
+    const start = (await a.call('list_transactions', { month })).structuredContent;
+    const p = await a.call('prepare_ai_card', { cards: [{ name: '日用品', total: 1000, perPayment: 1000, shops: ['ひだまり日用品店'], days: 3 }, { name: '食費', total: 5000, perPayment: 2000, shops: ['あさつゆ食品'], days: 30 }] });
+    expect(said(await a.call('get_balance'))).toMatch(/合計 6,000円 の AI 用カードの発行が承認待ち。期限まであと 5 分/);
+    expect(said(await b.call('get_balance'))).not.toContain(FACTS);
+    expect(said(await a.call('get_ai_card'))).not.toContain(FACTS); // 承認待ちだと、すでに返している
+    await approve(a, `/approve/${p.structuredContent.id}`);
+    const paid = said(await a.call('pay_order', { orderId: await order({ productId: 'hidamari-tissue', quantity: 2 }) }));
+    expect(paid).toMatch(/当てはまること:\n- AI 用カード「日用品」の期限は .*まで。残りは 204円$/);
+    expect(said(await a.call('pay_order', { orderId: await order({ productId: 'asatsuyu-jam', quantity: 1 }) }))).not.toContain(FACTS);
+    const list = said(await a.call('get_ai_card'));
+    expect([list.split('当てはまること')[1]!.includes('「日用品」'), list.split('当てはまること')[1]!.includes('「食費」')]).toEqual([true, false]);
+    expect(said(await a.call('get_ai_card', { card: '食費' }))).not.toContain(FACTS);
+
+    const [r, l, t] = [await a.call('get_balance'), await a.call('list_transactions', { month }), said(await a.call('read_transactions', { month }))];
+    const { out, cardSpent, setAside } = l.structuredContent;
+    expect([out - start.out, cardSpent, setAside, l.structuredContent.in]).toEqual([cardSpent, cardSpent, 6000, start.in]);
+    expect(cardSpent).toBeGreaterThan(796);
+    const yen = (n: number) => `${n.toLocaleString('ja-JP')}円`;
+    for (const x of [said(l), t]) expect(x).toContain(`出金の合計は ${yen(out)}（うち AI 用カードでの買い物 ${yen(cardSpent)}）。AI 用カードへの取り分け 6,000円 は、出金に入れていない。`);
+    expect(t).toMatch(/AI 用カードでの買い物と返金 2 件[\s\S]*ひだまり日用品店 日用品 -796/);
+    expect(l.structuredContent.categories.reduce((n: number, c: any) => n + c.amount, 0)).toBe(out);
+    expect(r.structuredContent).toMatchObject({ cardSpent, setAside: 6000, refunded: 0, returned: 0 });
+    // 残高は「この 1 か月」なので、同じ期間の明細から数え直して比べる
+    const months = await Promise.all(l.structuredContent.months.slice(-2).map((m: string) => a.call('list_transactions', { month: m })));
+    const own = months.flatMap((m) => m.structuredContent.lines).filter((x: any) => x.at.slice(0, 10) >= r.structuredContent.from && x.category !== '振替' && x.amount < 0).reduce((n: number, x: any) => n - x.amount, 0);
+    expect(r.structuredContent.out).toBe(own + cardSpent);
+    for (const x of [r, l, paid, list, t]) expect(JSON.stringify(x)).not.toContain(number);
+    expect(said(await b.call('read_transactions', { month }))).not.toContain('AI 用カード');
+  });
+  it('Claude が使うツールは、すべて使い方に説明がある', async () => {
+    const a = await person('癸');
+    const seen = (await a.list()).tools.filter((t: any) => !t._meta?.ui?.visibility || t._meta.ui.visibility.includes('model')).map((t: any) => t.name).sort();
+    const { GUIDE } = await import('./lib/guide.ts');
+    expect(Object.values(GUIDE).flatMap((t) => t.can.flatMap((c) => c.tools ?? [])).sort()).toEqual(seen);
+    const index = said(await a.call('read_guide'));
+    for (const [topic, t] of Object.entries(GUIDE)) {
+      expect(index).toContain(`${topic}: ${t.title}`);
+      expect(said(await a.call('read_guide', { topic }))).toMatch(/できること:[\s\S]*頼み方の例:[\s\S]*できないこと:/);
+    }
+    expect(said(await a.call('read_guide', { topic: 'ai_card' }))).toMatch(/最大 5 枚[\s\S]*100,000円まで[\s\S]*30 日まで/);
+    expect(said(await a.call('read_guide', { topic: 'approval' }))).toContain('用意してから 5 分');
   });
   it('画面の URI は中身が変わると変わり、前の版の URI でも今の画面を返す', async () => {
     const a = await person('己');

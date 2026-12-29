@@ -5,14 +5,15 @@ import type { AddressInfo } from 'node:net';
 import { CreateTableCommand } from '@aws-sdk/client-dynamodb';
 import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { SignJWT, generateKeyPair, importJWK } from 'jose';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { addDays, todayJst } from '@gekko/core';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { addDays, customer, todayJst } from '@gekko/core';
 import { handler as shopHandler } from '../../../shop/src/index.ts';
 import { sign } from '../../../shop/src/keys.ts';
 import { createOrder, getOrder, returnOrder } from '../../../shop/src/orders.ts';
 import { merchantRequest } from '../auth/merchant.ts';
+import { activityOf } from './activity.ts';
 import { getApproval, latestApproval } from './approvals.ts';
-import { balanceOf, linesOf, openAccount, type Account } from './bank.ts';
+import { balanceOf, linesOf, openAccount, post as record, type Account } from './bank.ts';
 import { cancelPlan, closeCard, executePlan, executeResume, getPlan, getResume, openCardsOf, planChallenge, preparePlan, prepareResume, readCard, remainingOf, resumeChallenge, stopCard, type Card, type Want } from './cards.ts';
 import { db } from './db.ts';
 import { cancelCheck, checkChallenge, executeCheck, getCheck, payOrder, usesOf } from './payments.ts';
@@ -577,5 +578,58 @@ describe('返品', () => {
     expect([await balanceOf(a.accountId), await remainingOf((await readCard(card.id))!)]).toEqual([before, 0]);
     expect((await linesOf(a.accountId, '2000-01-01', '2999-12-31', 1))[0]).toMatchObject({ description: '返金 ひだまり日用品店', amount: 780 });
     expect(await getTransfer(card.id)).toBeUndefined();
+  });
+});
+
+describe('使った額', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  /** 日本時間の、その日の昼にする */
+  const at = (day: string) => vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${day}T03:00:00Z`) });
+  const see = async (a: Account, from: string, to: string) => activityOf(a, from, to, await openCardsOf(a.userId));
+  const buy = async (a: Account, ...items: Parameters<typeof order>) => { const o = await order(...items); expect((await payOrder(a.userId, o.id)).result).toBe('PAID'); return o; };
+
+  it('取り分けと戻しを数えず、解約したカードの買い物を数える。返金は別に出し、使った額から引かない', async () => {
+    const a = await person(), today = todayJst(), base = (await see(a, today, today)).totals;
+    expect(base).toEqual({ in: 0, out: 0, cardSpent: 0, refunded: 0, setAside: 0, returned: 0 });
+    const [c, d] = await issueTo(a.userId, {}, { total: 3000, shops: ['asatsuyu'] });
+    expect((await see(a, today, today)).totals).toEqual({ ...base, setAside: 8000 });
+    const o1 = await buy(a, ['hidamari-detergent']), o2 = await buy(a, ['hidamari-soap']);
+    await returnOrder(o1.id); // カードに戻る
+    await closeCard(a.userId, c!.id); await closeCard(a.userId, d!.id);
+    await returnOrder(o2.id); // 普通預金に戻る
+    const x = await see(a, today, today);
+    expect(x.totals).toEqual({ in: 0, out: 780 + 248, cardSpent: 780 + 248, refunded: 780 + 248, setAside: 8000, returned: 5000 - 248 + 3000 });
+    expect([x.spent, x.earned]).toEqual([[{ category: '日用品', amount: 1028 }], []]);
+    expect(x.cardLines.map((l) => l.amount).sort((p, q) => p - q)).toEqual([-780, -248, 780]);
+    // 普通預金の明細は、残高とつじつまが合うように、取り分けも残す
+    expect(x.lines.reduce((n, l) => n + l.amount, 0)).toBe(0);
+    // ほかの人には混ざらない
+    expect((await see(await person(), today, today)).totals).toEqual(base);
+  });
+  it('前の月に発行したカードの買い物、前の形のカード、期限後の返金を、数え漏らさず、2 重にも数えない', async () => {
+    at('2027-03-02');
+    const a = await person();
+    // 複数枚にする前の形。1 枚ずつの仕訳で、カードの一覧には載っていない
+    const pocket = `card-old-${a.accountId}`;
+    await db.send(new UpdateCommand({ TableName: process.env.BANK_TABLE, Key: { pk: `ACCT#${pocket}`, sk: 'BALANCE' }, UpdateExpression: 'SET balance = :z, version = :z', ExpressionAttributeValues: { ':z': 0 } }));
+    const move = (id: string, day: string, amount: number) => record([{ id: `${id}-${a.accountId}`, at: `${day}T12:00:00`, description: 'x', category: '振替', postings: [{ account: customer(a.accountId), amount: -amount }, { account: customer(pocket), amount }] }]);
+    await move('card-issue', '2027-03-02', 2000);
+    await record([{ id: `old-pay-${a.accountId}`, at: '2027-04-01T12:00:00', description: 'ひだまり日用品店', category: '日用品', postings: [{ account: customer(pocket), amount: -796 }, { account: 'ext:merchant-hidamari', amount: 796 }] }]);
+    await move('card-close', '2027-04-01', -1204);
+    const [c] = await issueTo(a.userId, { days: 30, shops: ['asatsuyu'], perPayment: 5000 });
+    at('2027-04-01'); // 発行から 30 日後。使える最後の日
+    const o = await buy(a, ['asatsuyu-rice']);
+    const april = () => see(a, '2027-04-01', '2027-04-30');
+    expect((await april()).totals).toEqual({ in: 0, out: 3280 + 796, cardSpent: 3280 + 796, refunded: 0, setAside: 0, returned: 1204 });
+    at('2027-06-10'); // 期限が過ぎてから、カードに返金される
+    await returnOrder(o.id);
+    const june = () => see(a, '2027-06-01', '2027-06-30');
+    expect((await june()).totals).toMatchObject({ out: 0, refunded: 3280, returned: 0 });
+    at('2027-07-20');
+    await closeCard(a.userId, c!.id);
+    // 後から前の月を調べても、解約の前と同じ
+    expect((await june()).totals).toMatchObject({ out: 0, refunded: 3280, returned: 0 });
+    expect((await april()).totals).toMatchObject({ out: 4076, cardSpent: 4076, refunded: 0 });
+    expect((await see(a, '2027-07-01', '2027-07-31')).totals).toMatchObject({ in: 0, out: 0, returned: 5000 });
   });
 });

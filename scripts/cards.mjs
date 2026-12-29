@@ -21,13 +21,17 @@ const ORIGIN = 'https://bank.test';
 // 見本の明細から、サーバーと同じ形の結果を作る
 const all = applyTo('demo', 0, sampleJournals('demo', '2026-12-28')).lines.reverse();
 const sum = (ls, s) => ls.reduce((n, l) => n + Math.max(l.amount * s, 0), 0);
+/** 取り分け、カードでの買い物、戻し、返金があった月の見本。買い物は出金に入り、ほかは合計の外に出る */
+const EXTRA = { cardSpent: 1276, setAside: 45000, returned: 4220, refunded: 780 }, NOTHING = { cardSpent: 0, setAside: 0, returned: 0, refunded: 0 };
 const months = ['2026-09', '2026-10', '2026-11', '2026-12'];
 const linesOf = (month, direction) => {
   const inMonth = all.filter((l) => l.at.startsWith(month));
   const sign = direction === 'in' ? 1 : -1, m = new Map();
   for (const l of inMonth) if (l.amount * sign > 0) m.set(l.category, (m.get(l.category) ?? 0) + Math.abs(l.amount));
+  const extra = month === '2026-12' ? EXTRA : NOTHING;
+  if (direction !== 'in' && extra.cardSpent) m.set('日用品', (m.get('日用品') ?? 0) + extra.cardSpent);
   return {
-    last4: '4821', month, months, direction, in: sum(inMonth, 1), out: sum(inMonth, -1),
+    last4: '4821', month, months, direction, ...extra, in: sum(inMonth, 1), out: sum(inMonth, -1) + extra.cardSpent,
     categories: [...m].sort((a, b) => b[1] - a[1]).map(([category, amount]) => ({ category, amount })),
     lines: inMonth.filter((l) => direction === 'all' || l.amount * sign > 0),
   };
@@ -38,7 +42,7 @@ for (let t = Date.UTC(2026, 10, 28); t <= Date.UTC(2026, 11, 28); t += 86400e3) 
   days.push({ day, balance: all.find((l) => l.at.slice(0, 10) <= day).balance });
 }
 const month = all.filter((l) => l.at >= '2026-11-28');
-const balance = { aiCard: 43270, aiCards: 3, last4: '4821', balance: all[0].balance, asOf: '2026-12-28T10:24:00', from: '2026-11-28', days, topDeposit: { day: '2026-12-25', category: '給与' }, in: sum(month, 1), out: sum(month, -1) };
+const balance = { aiCard: 43270, aiCards: 3, last4: '4821', balance: all[0].balance, asOf: '2026-12-28T10:24:00', from: '2026-11-28', days, topDeposit: { day: '2026-12-25', category: '給与' }, ...EXTRA, in: sum(month, 1), out: sum(month, -1) + EXTRA.cardSpent };
 const transfer = { id: 'x'.repeat(32), name: '星野 太郎', bank: 'みかづき銀行', last4: '1834', fromLast4: '4821', amount: 3000, fee: 0, status: 'PENDING', balanceAfter: all[0].balance - 3000 };
 /** 画面だけが読む全桁 */
 const numbers = { number: '2051834', fromNumber: '3104821' };
@@ -140,6 +144,8 @@ try {
     for (const [name, data, tool] of [['balance', balance, lines], ['transactions', linesOf('2026-12', 'all'), lines]]) {
       const c = await card(name, data, { ...v, tool });
       if (name === 'balance') await c.f.locator('#title', { hasText: '普通預金 3104821' }).waitFor();
+      const OUT = 'うち AI 用カードでの買い物 1,276円\nほかに AI 用カードへ取り分け 45,000円', IN = 'ほかに AI 用カードから戻し 4,220円\nほかに買い物の返金 780円';
+      assert.deepEqual(name === 'balance' ? [await c.f.locator('#outnote').innerText(), await c.f.locator('#innote').innerText()] : [await c.f.locator('#totalnote').innerText()], name === 'balance' ? [OUT, IN] : [OUT]);
       await inspect(c.page, `${name}-${tag(v)}`);
       if (name === 'balance') {
         await c.f.getByRole('button', { name: '明細を見る' }).click();
@@ -157,6 +163,7 @@ try {
         await c.f.getByRole('button', { name: '2026年11月' }).click();
         await c.f.getByRole('button', { name: '入金' }).click();
         await c.f.locator('#totallabel', { hasText: '入金の合計' }).waitFor();
+        assert.equal(await c.f.locator('#totalnote').innerText(), '', '当てはまるお金がない月は、何も添えない');
         const want = linesOf('2026-11', 'in');
         await c.page.waitForFunction((n) => document.querySelector('iframe') && window.log.calls.at(-1).arguments.month === n, '2026-11');
         assert.equal(await c.f.locator('#lines li').count(), want.lines.length);

@@ -144,8 +144,8 @@ try {
     const l = await rpc(MCP, token, 'tools/list', {}, v);
     assert.equal(l.status, 200, JSON.stringify(l.body));
     const tools = Object.fromEntries(l.body.result.tools.map((t) => [t.name, t]));
-    assert.deepEqual(Object.keys(tools).sort(), ['ask_ai_card', 'ask_transfer', 'cancel_ai_card', 'cancel_payment', 'cancel_transfer', 'change_card', 'close_ai_card', 'find_payees', 'get_account_number', 'get_ai_card', 'get_balance', 'get_card_state', 'get_payment_state', 'get_transfer', 'list_transactions', 'pay_order', 'prepare_ai_card', 'prepare_card_resume', 'prepare_transfer', 'read_transactions', 'stop_ai_card']);
-    for (const n of ['read_transactions', 'find_payees', 'ask_transfer', 'ask_ai_card', 'stop_ai_card', 'close_ai_card']) assert.equal(tools[n]._meta?.ui, undefined);
+    assert.deepEqual(Object.keys(tools).sort(), ['ask_ai_card', 'ask_transfer', 'cancel_ai_card', 'cancel_payment', 'cancel_transfer', 'change_card', 'close_ai_card', 'find_payees', 'get_account_number', 'get_ai_card', 'get_balance', 'get_card_state', 'get_payment_state', 'get_transfer', 'list_transactions', 'pay_order', 'prepare_ai_card', 'prepare_card_resume', 'prepare_transfer', 'read_guide', 'read_transactions', 'stop_ai_card']);
+    for (const n of ['read_guide', 'read_transactions', 'find_payees', 'ask_transfer', 'ask_ai_card', 'stop_ai_card', 'close_ai_card']) assert.equal(tools[n]._meta?.ui, undefined);
     for (const n of ['get_transfer', 'cancel_transfer', 'get_account_number', 'get_card_state', 'cancel_ai_card', 'prepare_card_resume', 'change_card', 'get_payment_state', 'cancel_payment']) assert.deepEqual(tools[n]._meta.ui.visibility, ['app']);
     assert.equal(tools.prepare_transfer.annotations.readOnlyHint, false);
     assert.match(tools.prepare_transfer.description, /予約や日付の指定はできない/);
@@ -487,6 +487,12 @@ try {
   assert.equal(await balanceNow(token), before6 - spent);
   assert.deepEqual((await cardState()).cards.map((c) => c.status), ['CLOSED', 'CLOSED', 'CLOSED']);
   ok('返品はカードに戻り、解約すると残額が普通預金に戻る。解約した後の返品は普通預金に戻る');
+  // 解約したカードの買い物も数え、取り分けと戻しは数えない
+  const sum6 = (await call(token, 'get_balance', {})).structuredContent;
+  assert.deepEqual([sum6.cardSpent, sum6.refunded, sum6.setAside, sum6.returned], [spent + 780 + 248, 780 + 248, 18000, 4752 + 6180 + 2120]);
+  assert.match((await call(token, 'read_guide', {})).content[0].text, /ai_card: AI 用カード/);
+  assert.match((await call(token, 'read_guide', { topic: 'ai_card' })).content[0].text, /最大 5 枚/);
+  ok('使った額は、解約したカードの買い物を含み、取り分けと戻しを含まない。使い方の説明が返る');
 
   // 7. 段階 0 でパスキーだけを登録した人。この試験で作った口座の記録を消して、同じ状態を作る
   await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `USER#${sub(tokenT)}`, sk: 'ACCOUNT' } }));

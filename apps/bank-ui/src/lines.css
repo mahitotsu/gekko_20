@@ -1,4 +1,5 @@
 /* 明細。明細のカードと、残高のカードを大きく開いたときの両方で使う */
+.note{white-space:pre-line}
 .total{margin-top:.5rem}.total+.big{margin-top:0}
 .band{display:flex;gap:2px;height:16px;margin-top:.75rem}.band i{min-width:3px}
 .keys{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin:.5rem 0 0;padding:0;list-style:none;font-size:.75rem}.keys i{display:inline-block;width:10px;height:10px;margin-right:6px}.keys .num{display:block;color:var(--soft)}

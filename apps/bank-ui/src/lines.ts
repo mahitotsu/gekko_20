@@ -5,8 +5,14 @@ import { icon } from './icons.ts';
 
 interface Line { at: string; description: string; category: string; amount: number; balance: number }
 type Direction = 'all' | 'in' | 'out';
-export interface Lines {
-  last4: string; month: string; months: string[]; direction: Direction; in: number; out: number; lines: Line[]; categories: { category: string; amount: number }[];
+/** 合計と、合計に入れていないお金。取り分けと戻しは置き場所が変わるだけなので、入出金に数えない */
+export interface Totals { in: number; out: number; cardSpent: number; refunded: number; setAside: number; returned: number }
+const note = (parts: [string, number][]) => parts.filter(([, n]) => n).map(([label, n]) => `${label} ${money(n)}`).join('\n');
+/** 出金の合計の下に添える文。1 項目 1 行。当てはまるものがなければ空 */
+export const outNote = (t: Totals) => note([['うち AI 用カードでの買い物', t.cardSpent], ['ほかに AI 用カードへ取り分け', t.setAside]]);
+export const inNote = (t: Totals) => note([['ほかに AI 用カードから戻し', t.returned], ['ほかに買い物の返金', t.refunded]]);
+export interface Lines extends Totals {
+  last4: string; month: string; months: string[]; direction: Direction; lines: Line[]; categories: { category: string; amount: number }[];
 }
 /** 会話の中に出す件数。残りは大きな画面で見せる */
 const INLINE = 5;
@@ -70,6 +76,7 @@ export function linesView(app: App, account: (last4: string) => string, shown = 
     const incoming = d.direction === 'in';
     $('totallabel').textContent = `${incoming ? '入金' : '出金'}の合計`;
     bigMoney($('total'), incoming ? d.in : d.out);
+    $('totalnote').textContent = incoming ? inNote(d) : outNote(d);
     const parts = breakdown(d);
     // 色は多い順に決め、「その他」だけはいつも灰色にする
     const color = (i: number) => `var(--c${parts[i]!.category === 'その他' ? 4 : Math.min(i, 3)})`;
@@ -114,7 +121,7 @@ export function linesView(app: App, account: (last4: string) => string, shown = 
       if (focused) document.querySelector<HTMLElement>(`[data-pick="${focused}"]`)?.focus();
       // 画面で切り替えた月を Claude にも伝え、「この月は？」のような続きの質問に答えられるようにする
       if (app.getHostCapabilities()?.updateModelContext) {
-        await app.updateModelContext({ content: [{ type: 'text', text: `利用者は画面で ${data.month} の明細を見ています。入金の合計 ${data.in}円、出金の合計 ${data.out}円。この月についての質問には、read_transactions で明細を調べて文字で答えてください。同じ画面をもう一度出す必要はありません。` }] }).catch(() => {});
+        await app.updateModelContext({ content: [{ type: 'text', text: `利用者は画面で ${data.month} の明細を見ています。入金の合計 ${data.in}円、出金の合計 ${data.out}円${outNote(data) && `（${outNote(data).replace('\n', '、')}）`}。この月についての質問には、read_transactions で明細を調べて文字で答えてください。同じ画面をもう一度出す必要はありません。` }] }).catch(() => {});
       }
     } catch {
       if (n === latest && shown()) $('error').textContent = '明細を取得できませんでした。もう一度お試しください。';

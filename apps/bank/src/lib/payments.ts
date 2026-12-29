@@ -44,7 +44,7 @@ async function read<X>(Key: Record<string, string>): Promise<X | undefined> {
   return (await db.send(new GetCommand({ TableName: T(), Key, ConsistentRead: true }))).Item as X | undefined;
 }
 
-interface Base { orderId: string; shop: string; amount: number; /** 使ったカードの呼び名 */ card?: string }
+interface Base { orderId: string; shop: string; amount: number; /** 使ったカードの呼び名 */ card?: string; /** 使ったカード。画面と Claude には渡さない */ cardId?: string }
 export type PayResult = Base & (
   | { result: 'PAID'; number?: string; at: string; remaining: number; already: boolean }
   /** 引き落としは済んだが、お店が受け取ったかを確かめられない。もう一度呼べば、2 重に払わずに続きから終わる */
@@ -138,7 +138,7 @@ export async function payOrder(userId: string, orderId: string, approvalId?: str
   if (charge && charge.userId !== userId) return fail(no(PAID_BY_OTHER));
   if (charge?.refunded) return fail(no(RETURNED));
 
-  let cardId = charge?.cardId;
+  let cardId = base.cardId = charge?.cardId;
   if (charge) {
     const card = (await readCard(charge.cardId))!;
     base.card = card.name;
@@ -147,7 +147,7 @@ export async function payOrder(userId: string, orderId: string, approvalId?: str
     // どのカードで払うかは、注文の店だけで決まる
     const card = await cardForShop(userId, o.shop.id);
     if (!card) return fail(no((await openCardsOf(userId)).length ? NO_SHOP_CARD : NO_CARD));
-    base.card = card.name;
+    base.card = card.name; base.cardId = card.id;
     const remaining = await remainingOf(card);
     const v = judge(card, card.status, remaining, { shop: o.shop.id, amount: o.amount }, todayJst());
     if (!v.ok) return fail(no(v.reason, remaining));

@@ -28,7 +28,7 @@ export class NameTakenError extends Error {
 const accountKey = (userId: string) => ({ pk: `USER#${userId}`, sk: 'ACCOUNT' });
 const nameKey = (name: string) => ({ pk: `TESTNAME#${name}`, sk: 'META' });
 const balanceKey = (accountId: string) => ({ pk: `ACCT#${accountId}`, sk: 'BALANCE' });
-const journalKey = (id: string) => ({ pk: `JOURNAL#${id}`, sk: 'META' });
+export const journalKey = (id: string) => ({ pk: `JOURNAL#${id}`, sk: 'META' });
 
 async function readAccount(userId: string): Promise<Account | undefined> {
   const r = await db.send(new GetCommand({ TableName: T(), Key: accountKey(userId), ConsistentRead: true }));

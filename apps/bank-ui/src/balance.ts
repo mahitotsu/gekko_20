@@ -1,8 +1,8 @@
 import { $, accountName, bigMoney, canSay, dayLabel, money, say, signed, start } from './host.ts';
-import { canGrow, grow, isFull, linesView } from './lines.ts';
+import { canGrow, grow, inNote, isFull, linesView, outNote, type Totals } from './lines.ts';
 
-interface Balance {
-  last4: string; balance: number; asOf: string; in: number; out: number;
+interface Balance extends Totals {
+  last4: string; balance: number; asOf: string;
   /** AI 用カードに取り分けてある額。カードがなければ届かない */
   aiCard?: number; aiCards?: number;
   days: { day: string; balance: number }[]; topDeposit?: { day: string; category: string };
@@ -19,6 +19,8 @@ const app = start<Balance>('gekko-balance', (b) => {
   if (b.aiCard !== undefined) $('aicard').textContent = `ほかに AI 用カード${(b.aiCards ?? 1) > 1 ? ` ${b.aiCards} 枚` : ''}に ${money(b.aiCard)}`;
   $('in').textContent = signed(b.in);
   $('out').textContent = signed(-b.out);
+  $('innote').textContent = inNote(b);
+  $('outnote').textContent = outNote(b);
 
   // 残高は次の入出金まで変わらないので、斜めに結ばず階段の線にする。右端にはヤモリの場所を空けてある
   const max = Math.max(...b.days.map((d) => d.balance)), min = Math.min(...b.days.map((d) => d.balance));
