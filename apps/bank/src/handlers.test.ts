@@ -1,96 +1,13 @@
 /** 公開する Lambda の入り口を、手元で通しで動かす。MCP の呼び出し → 承認ページ（本物の形式のパスキーの署名）→ お店 → 支払い */
-import { createHash, generateKeyPairSync, randomBytes, sign as signBytes } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { CreateTableCommand } from '@aws-sdk/client-dynamodb';
-import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { todayJst } from '@gekko/core';
-import { savePasskey } from './auth/store.ts';
-import { accountOf, balanceOf, openAccount } from './lib/bank.ts';
-import { db } from './lib/db.ts';
-import type { UrlEvent, UrlResult } from './lib/lambda-http.ts';
+import { accountOf } from './lib/bank.ts';
+import { approve, auth, event, order, pathOf, person, rpc, said, shop, start, stop, visit } from './lib/harness.ts';
 import { noteFor } from './pages/views.ts';
-import { createTestTable } from './lib/testing.ts';
 
-type Handler = (e: UrlEvent) => Promise<UrlResult>;
-const HOST = 'bank.test', RESOURCE = `https://${HOST}/bank/mcp`;
-const servers: Server[] = [];
-let mcp: Handler, auth: Handler, shop: Handler, jwt: CryptoKey, issuer: string;
-const event = (method: string, path: string, body?: string, headers: Record<string, string> = {}): UrlEvent => ({ rawPath: path, rawQueryString: '', headers, body, isBase64Encoded: false, requestContext: { domainName: HOST, http: { method } } });
-const textOf = (r: UrlResult) => (r.isBase64Encoded ? Buffer.from(r.body, 'base64').toString() : r.body);
-const listen = async (f: (method: string, path: string, body: string, headers: Record<string, string>) => Promise<UrlResult>) => {
-  const s = createServer(async (q, r) => {
-    const c: Buffer[] = []; for await (const x of q) c.push(x as Buffer);
-    const x = await f(q.method!, q.url!, Buffer.concat(c).toString(), q.headers as Record<string, string>);
-    r.writeHead(x.statusCode, x.headers).end(textOf(x));
-  });
-  servers.push(s);
-  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
-  return `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
-};
-
-beforeAll(async () => {
-  await createTestTable();
-  const base = process.env.BANK_TABLE!;
-  const text = (AttributeName: string) => ({ AttributeName, AttributeType: 'S' as const });
-  const KeySchema = [{ AttributeName: 'pk', KeyType: 'HASH' as const }, { AttributeName: 'sk', KeyType: 'RANGE' as const }];
-  await db.send(new CreateTableCommand({ TableName: process.env.SHOP_TABLE = `${base}-shop`, BillingMode: 'PAY_PER_REQUEST', AttributeDefinitions: [text('pk'), text('sk')], KeySchema }));
-  await db.send(new CreateTableCommand({
-    TableName: process.env.AUTH_TABLE = `${base}-auth`, BillingMode: 'PAY_PER_REQUEST', AttributeDefinitions: [text('pk'), text('sk'), text('gsi1pk')], KeySchema,
-    GlobalSecondaryIndexes: [{ IndexName: 'gsi1', KeySchema: [{ AttributeName: 'gsi1pk', KeyType: 'HASH' }], Projection: { ProjectionType: 'ALL' } }],
-  }));
-  const pair = await generateKeyPair('RS256');
-  jwt = pair.privateKey;
-  const jwks = JSON.stringify({ keys: [{ ...(await exportJWK(pair.publicKey)), alg: 'RS256', kid: 'k' }] });
-  issuer = await listen(async (method, path, body, headers) => (path === '/jwks' ? { statusCode: 200, headers: { 'content-type': 'application/json' }, body: jwks, isBase64Encoded: false } : auth(event(method, path, body, headers))));
-  process.env.MERCHANT_ORIGIN = await listen((method, path, body, headers) => shop(event(method, path, body || undefined, headers)));
-  Object.assign(process.env, { ISSUER: issuer, BANK_ORIGIN: issuer, RESOURCE, PUBLIC_HOST: HOST });
-  [mcp, auth, shop] = (await Promise.all([import('./mcp/index.ts'), import('./auth/index.ts'), import('../../shop/src/index.ts')])).map((m) => m.handler) as [Handler, Handler, Handler];
-});
-afterAll(() => servers.forEach((s) => s.close()));
-
-const sha = (x: string | Buffer) => createHash('sha256').update(x).digest();
-async function person(name: string) {
-  const userId = `h-${name}`;
-  await openAccount(userId, { name, kana: '', birthday: '1990-04-01', address: '月見市' }, { purpose: 'x', occupation: 'x' }, userId);
-  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const { x, y } = publicKey.export({ format: 'jwk' }), credentialId = randomBytes(16).toString('base64url');
-  // COSE の形の公開鍵（EC2、ES256、P-256）
-  const cose = Buffer.concat([Buffer.from('a5010203262001215820', 'hex'), Buffer.from(x!, 'base64url'), Buffer.from('225820', 'hex'), Buffer.from(y!, 'base64url')]);
-  await savePasskey({ credentialId, userId, publicKey: cose.toString('base64url'), counter: 0 });
-  const token = await new SignJWT({ scope: 'bank', client_id: 't' }).setProtectedHeader({ alg: 'RS256', kid: 'k', typ: 'at+jwt' }).setIssuer(issuer).setAudience(RESOURCE).setSubject(userId).setIssuedAt().setExpirationTime('5m').sign(jwt);
-  const accountId = (await accountOf(userId))!.accountId;
-  return {
-    userId, balance: () => balanceOf(accountId),
-    call: async (tool: string, args: object = {}, more: object = {}, capabilities: object = { elicitation: { form: {} } }) => rpc(mcp, '/mcp', { name: tool, arguments: args, ...more }, { authorization: `Bearer ${token}` }, capabilities),
-    list: () => rpc(mcp, '/mcp', {}, { authorization: `Bearer ${token}` }, {}, 'tools/list'),
-    read: (uri: string) => rpc(mcp, '/mcp', { uri }, { authorization: `Bearer ${token}`, 'mcp-name': uri }, {}, 'resources/read'),
-    /** 承認ページの用意した内容に、パスキーで署名する */
-    signature: (challenge: string) => {
-      const client = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin: `https://${HOST}` }));
-      const data = Buffer.concat([sha(HOST), Buffer.from([5]), Buffer.alloc(4)]);
-      const b = (v: Buffer) => v.toString('base64url');
-      return { id: credentialId, rawId: credentialId, type: 'public-key', clientExtensionResults: {}, response: { clientDataJSON: b(client), authenticatorData: b(data), signature: b(signBytes('sha256', Buffer.concat([data, sha(client)]), privateKey)) } };
-    },
-  };
-}
-const VERSION = '2026-07-28';
-async function rpc(h: Handler, path: string, params: Record<string, unknown>, headers: Record<string, string> = {}, capabilities: object = {}, method = 'tools/call'): Promise<any> {
-  const _meta = { 'io.modelcontextprotocol/protocolVersion': VERSION, 'io.modelcontextprotocol/clientInfo': { name: 't', version: '0' }, 'io.modelcontextprotocol/clientCapabilities': capabilities };
-  const r = await h(event('POST', path, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params, _meta } }), {
-    'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': VERSION, 'mcp-method': method, ...(params.name ? { 'mcp-name': String(params.name) } : {}), ...headers,
-  }));
-  if (method !== 'resources/read') expect(r.statusCode, r.body).toBe(200);
-  const body = JSON.parse(r.body);
-  return body.result ?? body.error;
-}
-const said = (r: any) => r.content.map((c: any) => c.text).join('\n') as string;
-const visit = async (method: string, path: string, body?: object) => { const r = await auth(event(method, path, body && JSON.stringify(body), { 'content-type': 'application/json' })); return { status: r.statusCode, text: textOf(r), json: () => JSON.parse(textOf(r)) }; };
-const pathOf = (url: string) => new URL(url).pathname;
-type Person = Awaited<ReturnType<typeof person>>;
-const approve = async (by: Person, path: string) => visit('POST', `${path}/verify`, by.signature((await visit('POST', `${path}/options`, {})).json().challenge));
-const order = async (...items: { productId: string; quantity: number }[]) => said(await rpc(shop, '/mcp', { name: 'create_order', arguments: { items } })).match(/order-[\w-]+/)![0];
+beforeAll(start);
+afterAll(stop);
 const WANT = { cards: [{ total: 5000, perPayment: 2000, shops: ['ひだまり日用品店'], days: 7 }] };
 
 describe('入り口から通しで', () => {

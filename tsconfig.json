@@ -4,5 +4,5 @@
     "lib": ["ES2024", "DOM", "DOM.Iterable"], "types": ["node"],
     "strict": true, "skipLibCheck": true, "noEmit": true, "allowImportingTsExtensions": true
   },
-  "include": ["packages/*/src", "apps/*/src", "infra/bin", "infra/lib"]
+  "include": ["packages/*/src", "apps/*/src", "infra/bin", "infra/lib", "evals"]
 }

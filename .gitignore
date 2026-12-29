@@ -5,3 +5,4 @@ cdk.out/
 *.log
 test-results/
 infra/outputs.json
+evals/results/
