@@ -459,16 +459,18 @@ try {
   ok('大きく開けない環境では会話に送り、送れないときは入力する文を案内する');
 
   // 会話を開き直すと、古い結果から描き直される。終わった振込に承認ボタンを出さない
-  for (const status of ['DONE', 'CANCELLED', 'FAILED', 'EXPIRED', 'SUPERSEDED']) {
+  for (const status of ['DONE', 'CANCELLED', 'FAILED', 'EXPIRED', 'SUPERSEDED', 'SENDING', 'RETURNED']) {
     let release;
     const gate = new Promise((r) => { release = r; });
-    const c = await card('transfer', transfer, { calm: true, tool: async () => { await gate; return { content: [], structuredContent: { ...transfer, ...numbers, status, doneAt: status === 'DONE' ? '2026-12-28T10:24:00' : undefined, balanceAfter: status === 'DONE' ? 1000 : undefined } }; } });
+    const c = await card('transfer', transfer, { calm: true, tool: async () => { await gate; return { content: [], structuredContent: { ...transfer, ...numbers, status, doneAt: status === 'DONE' ? '2026-12-28T10:24:00' : undefined, balanceAfter: status === 'DONE' || status === 'SENDING' ? 1000 : undefined } }; } });
     assert.equal(await c.f.locator('#act button:visible').count(), 0);
     release();
     await c.page.waitForTimeout(300);
     assert.equal(await c.f.getByRole('button', { name: '銀行のページで承認する' }).count(), 0);
     assert.equal(await c.f.locator('#still').isVisible(), false);
-    assert.equal(await c.f.locator('#act button:visible').count(), status === 'DONE' || status === 'SUPERSEDED' ? 0 : 1);
+    assert.equal(await c.f.locator('#act button:visible').count(), ['DONE', 'SUPERSEDED', 'SENDING'].includes(status) ? 0 : 1);
+    if (status === 'SENDING') assert.match(await c.f.locator('#note').innerText(), /残高から引き/);
+    if (status === 'RETURNED') assert.match(await c.f.locator('#note').innerText(), /全額を口座に戻しました/);
     await inspect(c.page, `transfer-${status}`);
     await c.page.close();
   }

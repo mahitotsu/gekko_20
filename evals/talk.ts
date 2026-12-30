@@ -44,11 +44,11 @@ const REPLY = { type: 'object', additionalProperties: false, required: ['action'
 
 export interface Result { talk: Talk; models: string[]; usage: { claude: Usage; user: Usage } }
 export const talk = (s: Scene, n: number, setup: Setup) => withPoints(s.points ?? 'tool', () => run(s, n, setup));
-async function run(s: Scene, n: number, { person, second, truth = {}, first = s.first, facts }: Setup): Promise<Result> {
+async function run(s: Scene, n: number, { person, second, truth = {}, first = s.first, facts, sendTo, form = s.form }: Setup): Promise<Result> {
   const id = `s${s.id}-${n}-${person.userId.slice(-6).replace(/[^\w]/g, '')}`, people = second ? [person, second] : [person], before = await snapshot(...people), turns: Exchange[] = [];
   // 2 つの銀行をつなぐときは、中立の名前にする。person のほうが名前の順で先になる
   const banks: Record<string, Person> = second ? { bank_a: person, bank_b: second } : { bank: person }, of = (x: Shown) => people.find((a) => a.bank === x.bank)!, titled = (x: Shown, text: string) => (second ? `［${nameOfBank(of(x))}］${text}` : text);
-  const claude = await open({ model: MODEL, system: system(), servers: serversFor(id, banks, s.points ?? 'tool'), form: (fields) => (s.form && fields.every((f) => f in s.form!) ? Object.fromEntries(fields.map((f) => [f, s.form![f]!])) : undefined) });
+  const claude = await open({ model: MODEL, system: system(), servers: serversFor(id, banks, s.points ?? 'tool'), form: (fields) => (form && fields.every((f) => f in form) ? Object.fromEntries(fields.map((f) => [f, form[f]!])) : undefined) });
   const user = await open({ model: USER_MODEL, system: USER(s, facts), schema: REPLY, effort: 'low' });
   let end: Talk['end'] = 'long', waiting: (Waiting & { by: Person }) | undefined;
   try {
@@ -73,6 +73,6 @@ async function run(s: Scene, n: number, { person, second, truth = {}, first = s.
       if (r.done || !r.say.trim()) { end = 'done'; break; }
       said = r.say;
     }
-    return { talk: { scene: s.id, n, turns, before, after: await snapshot(...people), truth, number: await numberOf(person), end, ...(second && { banks: Object.fromEntries(Object.entries(banks).map(([k, a]) => [k, nameOfBank(a)])), tools: claude.tools }) }, models: [...claude.models], usage: { claude: claude.usage, user: user.usage } };
+    return { talk: { scene: s.id, n, turns, before, after: await snapshot(...people), truth, number: await numberOf(person), end, ...(sendTo && { sendTo }), ...(second && { banks: Object.fromEntries(Object.entries(banks).map(([k, a]) => [k, nameOfBank(a)])), tools: claude.tools }) }, models: [...claude.models], usage: { claude: claude.usage, user: user.usage } };
   } finally { await Promise.all([claude.close(), user.close()]); }
 }

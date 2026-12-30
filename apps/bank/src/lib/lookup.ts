@@ -4,6 +4,7 @@ import { SAMPLE_MONTHS, addDays, addMonths, merchantOf, monthOf, todayJst, type 
 import { activityOf } from './activity.ts';
 import type { Account } from './bank.ts';
 import { openCardsOf, readCard, type Card } from './cards.ts';
+import { incomingFrom } from './interbank.ts';
 import { readCharge, type Charge } from './payments.ts';
 import { getTransfer, type Transfer } from './transfers.ts';
 
@@ -34,6 +35,8 @@ export async function transactionsOf(a: Account): Promise<Found[]> {
 export interface Detail {
   line: Found;
   transfer?: Transfer;
+  /** ほかの銀行からの入金なら、振込元の銀行 */
+  from?: string;
   charge?: Charge; card?: Card;
   biller?: (typeof BILLERS)[string];
   /** 同じ請求元か、同じ相手への、ほかの出金。新しい順 */
@@ -45,7 +48,7 @@ export async function detailOf(line: Found, all: Found[]): Promise<Detail> {
   const [, shop, orderId] = line.journalId.match(/^card-pay-([a-z]+)-(.+)$/) ?? [];
   const charge = shop ? await readCharge(shop, orderId!) : undefined;
   const transfer = line.amount < 0 && line.journalId.startsWith('transfer-') ? (await getTransfer(line.journalId.slice('transfer-'.length)))?.transfer : undefined;
-  return { line, others, transfer, charge, card: charge && await readCard(charge.cardId), biller: BILLERS[line.description] };
+  return { line, others, transfer, from: incomingFrom(line.journalId), charge, card: charge && await readCard(charge.cardId), biller: BILLERS[line.description] };
 }
 export const shopOf = (c: Charge) => merchantOf(c.shop)?.name ?? c.shop;
 
@@ -53,6 +56,7 @@ export type ReportKind = 'unknown_payment' | 'wrong_transfer' | 'scam_transfer';
 /** この種類の申し出を受け付けられなければ、その理由 */
 export function notReportable(d: Detail, kind: ReportKind, today = todayJst()): string | undefined {
   if (d.line.amount > 0) return '入金なので、申し出の対象にならない。';
+  if (d.transfer?.status === 'RETURNED') return '相手の銀行で入金できず、全額がすでに普通預金に戻っている。';
   if (kind !== 'unknown_payment') return d.transfer ? undefined : '振込ではないので、振込の申し出はできない。身に覚えのない支払いとしてなら受け付けられる。';
   if (d.transfer) return '本人がパスキーで承認した振込なので、身に覚えのない支払いとしては受け付けられない。振込の間違いか、詐欺の申し出として受け付ける。';
   if (d.charge && d.charge.refunded >= d.charge.amount) return '全額が、すでに返金されている。';

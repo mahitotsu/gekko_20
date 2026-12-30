@@ -10,7 +10,7 @@ import { RunError, used } from './claude.ts';
 import { harnessOf, judgeHarness, judgeOf, summary, type Row, type Run } from './grade.ts';
 import { checksOf, type Scene, type Setup, type Talk } from './scenarios.ts';
 import { MODEL, talk, type Result } from './talk.ts';
-import { startWorld, stopWorld, inEach } from './world.ts';
+import { betweenBanks, startWorld, stopWorld, inEach } from './world.ts';
 
 /** more は、集計の後に足す表 */
 export function evaluate(all: Scene[], more: (talks: Talk[]) => string = () => '') {
@@ -72,6 +72,7 @@ export function evaluate(all: Scene[], more: (talks: Talk[]) => string = () => '
     writeFileSync(`${dir}/summary.md`, text);
     process.stdout.write(`\n${text}\n記録: ${dir}\n`);
     await inEach(audit); // 評価で動かした分も含めて、全部の口座の台帳を検算する
+    if (await betweenBanks() !== 0) throw new Error('2 つの銀行の間の貸し借りが合わない');
     stopWorld();
   }, 60_000);
 }

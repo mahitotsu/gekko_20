@@ -1,8 +1,8 @@
 /** 承認の画面に出す内容。別のタブのページと「スマホ」の小窓で同じものを使う。本人が見る画面なので、口座番号は全桁を出す */
 import type { Plan, Resume } from '../lib/cards.ts';
-import type { ApprovalKind, ApprovalStatus } from '../lib/latest.ts';
+import type { ApprovalKind } from '../lib/latest.ts';
 import type { PayCheck } from '../lib/payments.ts';
-import type { Transfer } from '../lib/transfers.ts';
+import type { Transfer, TransferStatus } from '../lib/transfers.ts';
 
 export interface ApproveView {
   id: string;
@@ -63,11 +63,15 @@ export const paymentView = (x: PayCheck, remaining: number, now: number): Approv
   minutes: minutesTo(x.expiresAt, now), done: '支払いを承認しました', after: '会話に戻って、承認したことを Claude に伝えると、支払いに進みます。',
 });
 
+/** 振込を承認したが、相手の銀行からまだ答えがないときに、済んだときの文の代わりに出す */
+export const sendingText = () => ({ done: '振込を送りました', after: '残高から引きました。相手の銀行に届いたかを確かめています。届かなければ、口座に戻します。' });
+
 /** 承認待ちでない手続きのページを開いたときの知らせ */
-export function closedText(kind: ApprovalKind, status: Exclude<ApprovalStatus, 'PENDING'>): string {
+export function closedText(kind: ApprovalKind, status: Exclude<TransferStatus, 'PENDING'>): string {
   const [name, still] = { transfer: ['振込', 'お金は動いていません。'], card: ['カードの発行', 'お金は動いていません。'], resume: ['停止の解除', 'カードは停止したままです。'], payment: ['支払いの承認', 'お金は動いていません。'] }[kind] as [string, string];
   return {
     DONE: `この${name}は、もう済んでいます。`, CANCELLED: `この${name}は取り消されています。${still}`, EXPIRED: `承認の期限が切れました。${still}Claude の会話からやり直してください。`,
+    SENDING: `この${name}は、もう承認されています。相手の銀行に届いたかを確かめています。`, RETURNED: '相手の銀行で入金できなかったため、お金は普通預金に戻しました。',
     SUPERSEDED: `新しい手続きを用意したため、この${name}は承認できません。Claude の会話で、新しいほうの画面から進んでください。`,
     FAILED: { transfer: '残高が足りないなどの理由で、振り込めませんでした。', card: '残高が足りない、同じお店のカードがほかにあるなどの理由で、発行できませんでした。', payment: 'カードの停止や残り不足などの理由で、承認できませんでした。', resume: 'カードが解約されたなどの理由で、解除できませんでした。' }[kind] + (kind === 'resume' ? '' : still),
   }[status];

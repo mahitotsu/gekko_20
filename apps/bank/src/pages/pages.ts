@@ -88,7 +88,7 @@ const approval = (v: ApproveView, ok: string, close: string) => ({
 /** パスキーで署名し、済んだら同じ画面を結果に変える */
 const APPROVE_JS = `const q=(s)=>root.querySelector(s);
 const approve=async(id,done,after,label)=>{const o=await post('/approve/'+id+'/options');const r=await gekko.startAuthentication({optionsJSON:o});const d=await post('/approve/'+id+'/verify',r);
-msg('');q('#heading').textContent=document.title=done;q('header').classList.add('paid');q('#ok').remove();q('#after').hidden=false;q('#after').textContent=after;q('#k').textContent='日時';q('#v').textContent=d.doneAt;
+msg('');q('#heading').textContent=document.title=d.done??done;if(!d.done)q('header').classList.add('paid');q('#ok').remove();q('#after').hidden=false;q('#after').textContent=d.after??after;q('#k').textContent='日時';q('#v').textContent=d.doneAt;
 const c=q('.dock button');c.textContent=label;document.querySelectorAll('button').forEach(b=>b.disabled=false);q('#heading').focus()};`;
 
 export const approvePage = (v: ApproveView) => {
@@ -137,7 +137,7 @@ export const phonePage = () => {
 <template id="approval">${a.header}<main>${a.body}</main></template>${script(`${APPROVE_JS}
 const $=(s)=>document.querySelector(s),sheet=$('#sheet'),notice=$('#notice'),behind=[$('.app>header'),$('.app>main')];
 const CALL='通知が届いています。押すと、内容を確かめて承認できます。';
-const WHY={CANCELLED:'会話で取り消されました。お金は動いていません。',EXPIRED:'承認の期限が切れました。お金は動いていません。',FAILED:'実行できませんでした。お金は動いていません。',DONE:'ほかの画面で承認されました。'};
+const WHY={CANCELLED:'会話で取り消されました。お金は動いていません。',EXPIRED:'承認の期限が切れました。お金は動いていません。',FAILED:'実行できませんでした。お金は動いていません。',DONE:'ほかの画面で承認されました。',SENDING:'ほかの画面で承認されました。相手の銀行に届いたかを確かめています。',RETURNED:'相手の銀行で入金できなかったため、お金は口座に戻しました。'};
 // now は承認待ちの手続き。paid は、済んだ結果を見せている間
 let now,done,open=false,paid=false,working=false,beat=0,failed=0,toast;
 const title=(t)=>{document.title=t+' - ${brand().name}（ダミー）'},news=(t)=>{$('#news').textContent=t};

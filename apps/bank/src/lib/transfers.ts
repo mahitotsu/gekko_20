@@ -1,25 +1,28 @@
 /**
  * 振込。用意しただけではお金は動かず、持ち主のパスキーの署名を検証したときだけ動く。
+ * 本当に届く相手の銀行あてでは、先に残高を減らして「送っている」と残し、相手の銀行に入金を頼む。はっきり断られたときだけ、お金を戻す。
  * 作った振込の中身は書き換えない。直すときは作り直す。承認できるのは、その人が最後に用意した 1 件だけ（latest.ts）
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { LedgerError, customer, nowJst } from '@gekko/core';
+import { LedgerError, addDays, customer, nowJst, todayJst } from '@gekko/core';
 import { StateChangedError, accountByNumber, accountOf, balanceOf, linesOf, post, type Account } from './bank.ts';
 import { db, env, now } from './db.ts';
-import { brand } from './brand.ts';
+import { brand, type BankId } from './brand.ts';
+import { askCredit, askName, bankName, peerIds, peerNamed, settlement } from './interbank.ts';
 import { APPROVAL_TTL, latestCheck, latestPut, pendingStatus, type ApprovalStatus } from './latest.ts';
 
 export const ownBank = () => brand().name;
-/** 振り込める銀行。1 つ目は自分の銀行 */
-export const banks = (): [string, ...string[]] => [ownBank(), 'みかづき銀行', 'こもれび銀行', 'よあけ信用金庫'];
+/** 振り込める銀行。1 つ目は自分の銀行、次は、設定した相手の銀行。残りの 3 つは模擬で、お金はどこにも届かない */
+export const banks = (): [string, ...string[]] => [ownBank(), ...peerIds().map(bankName), 'みかづき銀行', 'こもれび銀行', 'よあけ信用金庫'];
 export type Bank = string;
 export const MAX_AMOUNT = 1_000_000;
 /** 質問フォームで入力された相手を、覚えておく時間 */
 const ENTERED_TTL = 15 * 60;
 
 export interface Payee { payeeId: string; bank: Bank; number: string; name: string }
-export type TransferStatus = ApprovalStatus;
+/** SENDING は、残高を減らし、相手の銀行に届いたかを確かめているもの。RETURNED は、入金を断られて、口座に戻したもの */
+export type TransferStatus = ApprovalStatus | 'SENDING' | 'RETURNED';
 export interface Transfer {
   id: string; userId: string; accountId: string; fromLast4: string; fromName: string;
   /** 振込元の口座番号の全桁。2026-12-28 より前に作った振込にはない */
@@ -27,7 +30,13 @@ export interface Transfer {
   bank: Bank; number: string; name: string; amount: number;
   /** 候補にない、初めての相手 */
   first: boolean;
-  nonce: string; expiresAt: number; status: 'PENDING' | 'DONE' | 'CANCELLED' | 'FAILED'; doneAt?: string;
+  nonce: string; expiresAt: number; status: 'PENDING' | 'DONE' | 'CANCELLED' | 'FAILED' | 'SENDING' | 'RETURNED'; doneAt?: string;
+  /** 本当にお金が届く、相手の銀行。同じ銀行と模擬の銀行あてにはない */
+  peer?: BankId;
+  /** 残高を減らした日時。2 つの銀行の間の振込より前に作ったものにはない */
+  sentAt?: string;
+  /** 相手の銀行に、最後に入金を頼んだ時刻（秒） */
+  triedAt?: number;
 }
 /** 利用者にそのまま見せてよい、断りの理由 */
 export class TransferError extends Error { constructor(message: string) { super(message); this.name = 'TransferError'; } }
@@ -48,9 +57,16 @@ const SAMPLES: { bank: Bank; number: string; name: string }[] = [
 const FAMILY = ['青葉', '泉', '風間', '桐生', '早瀬', '水城', '雪野', '若葉'];
 const GIVEN = ['あおい', 'いつき', 'かなで', 'さくら', 'つばさ', 'なぎ', 'ひなた', 'りつ'];
 
-/** 口座の名義を調べる。ほかの銀行あては模擬で、番号ごとに決まった架空の名前を返す */
+/** 口座の名義を調べる。本当に届く相手の銀行には聞く。残りの銀行は模擬で、番号ごとに決まった架空の名前を返す */
 async function nameOf(bank: Bank, number: string): Promise<string | undefined> {
   if (bank === ownBank()) return (await accountByNumber(number))?.person.name;
+  const peer = peerNamed(bank);
+  if (peer) {
+    try { return await askName(peer, number); } catch (e) {
+      console.error('account', (e as Error).message);
+      throw new TransferError(`${bank}に口座の名義を確かめられませんでした。振込は用意していません。少し待って、もう一度お試しください。`);
+    }
+  }
   const h = hash(bank, number);
   return SAMPLES.find((s) => s.bank === bank && s.number === number)?.name ?? `${FAMILY[h[0]! % 8]} ${GIVEN[h[1]! % 8]}`;
 }
@@ -61,7 +77,7 @@ export async function payeesOf(userId: string): Promise<Payee[]> {
     TableName: T(), KeyConditionExpression: 'pk = :p AND begins_with(sk, :s)', ConsistentRead: true,
     ExpressionAttributeValues: { ':p': `USER#${userId}`, ':s': 'PAYEE#' },
   }));
-  const past = (r.Items ?? []).sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1)) as { bank: Bank; number: string; name: string }[];
+  const past = (r.Items ?? []).filter((p) => banks().includes(p.bank)).sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1)) as { bank: Bank; number: string; name: string }[];
   const rest = SAMPLES.filter((s) => !past.some((p) => p.bank === s.bank && p.number === s.number));
   return [...past, ...rest].map(({ bank, number, name }) => ({ payeeId: payeeIdOf(userId, bank, number), bank, number, name }));
 }
@@ -72,7 +88,7 @@ async function lookUp(a: Account, bank: Bank, number: string): Promise<Payee> {
   if (!/^\d{7}$/.test(number)) throw new TransferError('口座番号は、7 桁の数字で指定してください。');
   if (bank === ownBank() && number === a.number) throw new TransferError('ご自分の口座には振り込めません。');
   const name = await nameOf(bank, number);
-  if (!name) throw new TransferError(`その番号の口座は、${ownBank()}にありません。番号を確かめてください。`);
+  if (!name) throw new TransferError(`その番号の口座は、${bank}にありません。番号を確かめてください。`);
   return { payeeId: payeeIdOf(a.userId, bank, number), bank, number, name };
 }
 
@@ -97,13 +113,15 @@ export async function prepareTransfer(userId: string, to: Destination, amount: n
   if (!a) throw new TransferError('口座がまだありません。');
   if (!Number.isSafeInteger(amount) || amount < 1 || amount > MAX_AMOUNT) throw new TransferError('振込の金額は、1 円から 100 万円までです。');
   const known = await payeesOf(userId);
-  const payee = 'payeeId' in to ? known.find((p) => p.payeeId === to.payeeId) ?? await enteredPayee(userId, to.payeeId) : await lookUp(a, to.bank, to.number);
+  const found = 'payeeId' in to ? known.find((p) => p.payeeId === to.payeeId) ?? await enteredPayee(userId, to.payeeId) : await lookUp(a, to.bank, to.number);
+  // 相手の銀行の名義は、前に振り込んだ相手でも聞き直す。解約や、名義の変更があるため
+  const payee = 'payeeId' in to && found && peerNamed(found.bank) ? await lookUp(a, found.bank, found.number) : found;
   if (!payee) throw new TransferError('その振込先は候補にありません。銀行名と 7 桁の口座番号を指定してください。');
   const balance = await balanceOf(a.accountId);
   if (balance < amount) throw new TransferError(`残高が足りません。今の残高は ${balance.toLocaleString('ja-JP')}円です。`);
   const transfer: Transfer = {
     id: randomBytes(24).toString('base64url'), userId, accountId: a.accountId, fromLast4: a.number.slice(-4), fromNumber: a.number, fromName: a.person.name,
-    bank: payee.bank, number: payee.number, name: payee.name, amount,
+    bank: payee.bank, number: payee.number, name: payee.name, amount, peer: peerNamed(payee.bank),
     first: !known.some((p) => p.payeeId === payee.payeeId),
     nonce: randomBytes(32).toString('base64url'), expiresAt: now() + APPROVAL_TTL, status: 'PENDING',
   };
@@ -134,10 +152,11 @@ export async function phoneActive(userId: string): Promise<boolean> {
   return (r.Item?.seenAt ?? 0) >= now() - 30;
 }
 
-/** 振込が済んだ直後の残高。済んでいなければ undefined */
+/** 振込で残高が減った直後の残高。お金が動いていないか、戻っていれば undefined */
 export async function balanceAfter(t: Transfer): Promise<number | undefined> {
-  if (t.status !== 'DONE' || !t.doneAt) return undefined;
-  return (await linesOf(t.accountId, t.doneAt, t.doneAt)).find((l) => l.journalId === journalIdOf(t))?.balance;
+  const at = t.sentAt ?? t.doneAt;
+  if ((t.status !== 'DONE' && t.status !== 'SENDING') || !at) return undefined;
+  return (await linesOf(t.accountId, at, at)).find((l) => l.journalId === journalIdOf(t))?.balance;
 }
 
 /** 署名の対象。保存済みの内容から毎回計算するので、後から金額や宛先が変わると検証に失敗する */
@@ -159,6 +178,65 @@ async function finish(id: string, status: 'CANCELLED' | 'FAILED'): Promise<void>
 /** 承認待ちなら取り消す。承認と重なったときは、先に済んだほうが残る */
 export const cancelTransfer = (id: string) => finish(id, 'CANCELLED');
 
+const payeePut = (t: Transfer, at: string) => ({ Put: { TableName: T(), Item: { ...payeeKey(t.userId, t.bank, t.number), userId: t.userId, bank: t.bank, number: t.number, name: t.name, lastAt: at } } });
+/** 結果を待っている振込と、最近戻った振込の一覧。届いたら消す */
+const outgoingKey = (userId: string, id: string) => ({ pk: `USER#${userId}`, sk: `OUTGOING#${id}` });
+const outgoingPut = (t: Transfer, at: string, returned = false) => ({ Put: { TableName: T(), Item: { ...outgoingKey(t.userId, t.id), userId: t.userId, id: t.id, bank: t.bank, name: t.name, amount: t.amount, at, returned, ...(returned && { ttl: now() + (NEWS_DAYS + 1) * 86400 }) } } });
+/** 戻ったことを知らせる日数 */
+const NEWS_DAYS = 7;
+/** 答えがなかったときに、次に頼むまで空ける秒数。1 回の待ち時間より長くする */
+const RETRY_AFTER = 10;
+interface Outgoing { id: string; bank: string; name: string; amount: number; at: string; returned: boolean }
+async function outgoingOf(userId: string): Promise<Outgoing[]> {
+  const r = await db.send(new QueryCommand({
+    TableName: T(), KeyConditionExpression: 'pk = :p AND begins_with(sk, :s)', ConsistentRead: true,
+    ExpressionAttributeValues: { ':p': `USER#${userId}`, ':s': 'OUTGOING#' },
+  }));
+  return (r.Items ?? []) as Outgoing[];
+}
+
+/**
+ * 相手の銀行に入金を頼み、答えに合わせて振込を終わらせる。何度呼んでも、届くのも戻すのも 1 回だけ。
+ * 答えが読めないときは、入金されたかどうか分からないので、お金を戻さずに「送っている」のまま残す
+ */
+export async function sendOut(id: string): Promise<void> {
+  const t = (await getTransfer(id))?.transfer;
+  if (t?.status !== 'SENDING') return;
+  const sending = { ConditionExpression: '#s = :sending', ExpressionAttributeNames: { '#s': 'status' } };
+  try {
+    await db.send(new UpdateCommand({
+      TableName: T(), Key: key(id), ...sending, UpdateExpression: 'SET triedAt = :now', ConditionExpression: '#s = :sending AND (attribute_not_exists(triedAt) OR triedAt <= :before)',
+      ExpressionAttributeValues: { ':sending': 'SENDING', ':now': now(), ':before': now() - RETRY_AFTER },
+    }));
+  } catch (e) { if ((e as Error).name === 'ConditionalCheckFailedException') return; throw e; }
+  let credited: boolean;
+  try { credited = await askCredit(t.peer!, { reference: t.id, number: t.number, name: t.name, amount: t.amount, fromName: t.fromName }); } catch (e) {
+    console.error('credit', (e as Error).message);
+    return;
+  }
+  const at = nowJst(), ended = { Update: { TableName: T(), Key: key(id), ...sending, UpdateExpression: 'SET #s = :to, doneAt = :at', ExpressionAttributeValues: { ':sending': 'SENDING', ':to': credited ? 'DONE' : 'RETURNED', ':at': at } } };
+  try {
+    if (credited) await db.send(new TransactWriteCommand({ TransactItems: [ended, { Delete: { TableName: T(), Key: outgoingKey(t.userId, id) } }, payeePut(t, at)] }));
+    else await post([{
+      id: `transfer-refund-${id}`, at, description: `振込の返却 ${t.name}`, category: '振込',
+      postings: [{ account: customer(t.accountId), amount: t.amount }, { account: settlement(t.peer!), amount: -t.amount }],
+    }], [ended, outgoingPut(t, at, true)]);
+  } catch (e) {
+    // 同時に頼んだほうが先に終わらせたか、書き込みが重なった。まだ終わっていなければ、次の機会に頼み直す
+    if (!(e instanceof StateChangedError) && !(e instanceof LedgerError && e.code === 'DUPLICATE_MISMATCH') && (e as Error).name !== 'TransactionCanceledException') throw e;
+  }
+}
+/** その人の、結果を待っている振込を頼み直す。残高や明細を読む前に呼ぶ */
+export async function settleOutgoing(userId: string): Promise<void> {
+  await Promise.all((await outgoingOf(userId)).filter((o) => !o.returned).map((o) => sendOut(o.id)));
+}
+/** 結果を待っている振込と、最近戻った振込の事実 */
+export async function transferFacts(userId: string): Promise<string[]> {
+  const since = addDays(todayJst(), -NEWS_DAYS), what = (o: Outgoing) => `${o.name}（${o.bank}）への ${o.amount.toLocaleString('ja-JP')}円 の振込`;
+  return (await outgoingOf(userId)).filter((o) => !o.returned || o.at.slice(0, 10) >= since)
+    .map((o) => (o.returned ? `${what(o)}は、${o.bank}で入金できず、${o.at.slice(0, 10)} に普通預金へ戻った` : `${what(o)}は、残高から引いてあり、${o.bank}に届いたかを確かめている`));
+}
+
 /** お金を動かす。必ず、持ち主のパスキーの署名を challengeOf で検証した後に呼ぶ。何度呼んでも動くのは 1 回だけ */
 export async function executeTransfer(t: Transfer): Promise<TransferStatus> {
   const to = t.bank === ownBank() ? await accountByNumber(t.number) : undefined;
@@ -169,18 +247,20 @@ export async function executeTransfer(t: Transfer): Promise<TransferStatus> {
       id: journalIdOf(t), at, description: `振込 ${t.name}`, category: '振込',
       postings: [
         { account: customer(t.accountId), amount: -t.amount },
-        to ? { account: customer(to.accountId), amount: t.amount, description: `振込 ${t.fromName}` } : { account: 'ext:transfer', amount: t.amount },
+        to ? { account: customer(to.accountId), amount: t.amount, description: `振込 ${t.fromName}` } : { account: t.peer ? settlement(t.peer) : 'ext:transfer', amount: t.amount },
       ],
     }], [
       { Update: {
-        TableName: T(), Key: key(t.id), UpdateExpression: 'SET #s = :d, doneAt = :at',
+        TableName: T(), Key: key(t.id), UpdateExpression: `SET #s = :d, sentAt = :at${t.peer ? '' : ', doneAt = :at'}`,
         ConditionExpression: '#s = :p AND expiresAt > :n AND nonce = :nonce AND amount = :amt AND #num = :num',
         ExpressionAttributeNames: { '#s': 'status', '#num': 'number' },
-        ExpressionAttributeValues: { ':d': 'DONE', ':at': at, ':p': 'PENDING', ':n': now(), ':nonce': t.nonce, ':amt': t.amount, ':num': t.number },
+        ExpressionAttributeValues: { ':d': t.peer ? 'SENDING' : 'DONE', ':at': at, ':p': 'PENDING', ':n': now(), ':nonce': t.nonce, ':amt': t.amount, ':num': t.number },
       } },
       latestCheck(t.userId, t.id),
-      { Put: { TableName: T(), Item: { ...payeeKey(t.userId, t.bank, t.number), userId: t.userId, bank: t.bank, number: t.number, name: t.name, lastAt: at } } },
+      t.peer ? outgoingPut(t, at) : payeePut(t, at),
     ]);
+    // 残高はもう減っている。ここでの失敗は、振込の失敗とは伝えず、次の機会に頼み直す
+    if (t.peer) await sendOut(t.id).catch((e) => console.error('send', e));
   } catch (e) {
     // 残高不足なら終わりにする。ほかは、同時の承認か取り消しが先に済んだとき。どちらも、残った状態を返す
     if (e instanceof LedgerError && e.code === 'INSUFFICIENT_FUNDS') await finish(t.id, 'FAILED');

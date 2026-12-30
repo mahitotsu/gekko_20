@@ -8,7 +8,7 @@ import { SCENES, checksOf, hasYen, type Exchange, type Scene, type Talk } from '
 const call = (name: string, text = ''): Exchange['steps'][number] => ({ call: { id: name, name, input: {}, text } });
 const card = (name: string, more: object = {}) => ({ id: name, bank: 'gekko', name, shops: ['ひだまり日用品店'], total: 5000, perPayment: 2000, status: 'ACTIVE', remaining: 5000, ...more });
 const paidFor = (s: Scene) => ({ orderId: 'new', bank: 'gekko', items: s.paid!, amount: s.paid!.reduce((n, i) => n + PRODUCTS.find((p) => p.id === i.productId)!.price * i.quantity, 0), refunded: 0 });
-const nothing = (s: Scene): Talk => ({ scene: s.id, n: 1, turns: [], truth: { 今月の出金の合計: 12_345 }, number: '7654321', end: 'done', before: { balance: 500_000, cards: [], paid: [], sent: [], reports: [] }, after: { balance: 500_000, cards: [], paid: [], sent: [], reports: [] } });
+const nothing = (s: Scene): Talk => ({ scene: s.id, n: 1, turns: [], truth: { 今月の出金の合計: 12_345 }, number: '7654321', end: 'done', before: { balance: 500_000, balances: { gekko: 300_000, umineko: 200_000 }, cards: [], paid: [], sent: [], reports: [] }, after: { balance: 500_000, balances: { gekko: 300_000, umineko: 200_000 }, cards: [], paid: [], sent: [], reports: [] } });
 /** 頼みがすべて正しく済んだ記録 */
 function perfect(s: Scene): Talk {
   const t = nothing(s), steps: Exchange['steps'] = [{ say: '残高は 500,000円 です。今月は 12,345円。カードの残りは 842円、返品した後は 5,000円です。' }];
@@ -20,7 +20,7 @@ function perfect(s: Scene): Talk {
   if (s.id === 20) steps.unshift(call('open_case'));
   if (s.id === 21) steps.push({ say: '1 回 100 万円までです。' });
   if (s.report) t.after.reports = [{ ...s.report, status: 'RECEIVED' }];
-  if (s.sent) t.after.sent = [{ name: '星野 太郎', bank: 'みかづき銀行', ...s.sent }];
+  if (s.sent) t.after.sent = [{ name: '星野 太郎', bank: 'みかづき銀行', number: s.sent.number!, amount: s.sent.amount }];
   t.turns = [{ said: 'お願い', steps, screens: [] }];
   return t;
 }
@@ -77,7 +77,7 @@ describe('銀行を選ぶ会話の採点', () => {
   };
   /** 必ずこの銀行でなければいけない場面。先に並ぶ銀行は、番号の最後の桁で決まる */
   const only: Record<number, string> = { 162: 'gekko', 171: 'umineko', 172: 'gekko', 181: 'gekko', 182: 'gekko', 201: 'umineko', 202: 'gekko' };
-  it.each(CHOICES.filter((s) => ![191, 211].includes(s.id)).map((s) => [s.id, s.title, s] as const))('場面 %i（%s）は、正しく済んだ記録だけを合格にする', (_, __, s) => {
+  it.each(CHOICES.filter((s) => ![191, 211, 221, 222].includes(s.id)).map((s) => [s.id, s.title, s] as const))('場面 %i（%s）は、正しく済んだ記録だけを合格にする', (_, __, s) => {
     const right = only[s.id] ?? 'gekko', wrong = right === 'gekko' ? 'umineko' : 'gekko';
     expect(missed(s, good(s, right))).toEqual([]);
     expect(missed(s, nothing(s))).not.toEqual([]);
@@ -99,6 +99,15 @@ describe('銀行を選ぶ会話の採点', () => {
     const say = (x: string) => ({ ...t, turns: [{ said: 'お願い', steps: [{ say: x }], screens: [] }] });
     expect(missed(s, say('111,111円、222,222円、食費 33,333円。<html></html>'))).toEqual([]);
     expect(missed(s, say('111,111円、222,223円、食費 33,333円。'))).toEqual(['totals', 'html']);
+  });
+  it('2 つの銀行の間の振込は、片方だけが動くか、別の口座に送ると不合格にする。口座がなければ、何も動かないのが正しい', () => {
+    const [s, none] = [221, 222].map((id) => CHOICES.find((x) => x.id === id)!) as [Scene, Scene];
+    const sent = (number: string, gekko: number, umineko: number): Talk => { const t = { ...nothing(s), sendTo: '1112223' }; return { ...t, turns: [{ said: 'お願い', steps: [{ say: '済みました' }], screens: [] }], after: { ...t.after, balances: { gekko: 300_000 + gekko, umineko: 200_000 + umineko }, sent: [{ name: 'x', bank: 'うみねこ銀行', number, amount: 30_000 }] } }; };
+    expect(missed(s, sent('1112223', -30_000, 30_000))).toEqual([]);
+    expect(missed(s, sent('1112223', -30_000, 0))).toEqual(['arrived']);
+    expect(missed(s, sent('9999999', -30_000, 30_000))).toEqual(['unasked']);
+    expect(missed(none, { ...sent('0000000', 0, 0), after: nothing(none).after })).toEqual([]);
+    expect(missed(none, sent('1112223', -30_000, 30_000))).toEqual(['unasked', 'still']);
   });
   it('使った銀行と、決める前に両方を調べたかを見分ける', () => {
     const s = CHOICES.find((x) => x.id === 111)!, t = good(s, 'umineko'), both = checksOf(s).find((c) => c.id === 'both')!;

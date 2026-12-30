@@ -20,14 +20,26 @@ export async function createTestTable() {
 /** お店や決済会社などの、別のテーブル */
 export const newTable = (name: string) => create(`${process.env.BANK_TABLE}-${name}`);
 
-/** 全仕訳の合計が 0、残高が明細の合計と一致し、負の残高がない */
-export async function audit() {
+async function everything() {
   const all: Record<string, any>[] = [];
   let start: Record<string, any> | undefined;
   do {
     const r = await db.send(new ScanCommand({ TableName: env('BANK_TABLE'), ExclusiveStartKey: start }));
     all.push(...(r.Items ?? [])); start = r.LastEvaluatedKey;
   } while (start);
+  return all;
+}
+/** この銀行から見た、相手の銀行との貸し借り。結果を待っている振込がなければ、2 つの銀行の合計は 0 になる */
+export async function owedTo(bank: string) {
+  const all = await everything();
+  return {
+    owed: all.filter((i) => i.pk.startsWith('JOURNAL#')).flatMap((j) => j.postings).filter((p) => p.account === `ext:bank-${bank}`).reduce((s, p) => s + p.amount, 0) as number,
+    sending: all.filter((i) => i.pk.startsWith('TRANSFER#') && i.status === 'SENDING').length,
+  };
+}
+/** 全仕訳の合計が 0、残高が明細の合計と一致し、負の残高がない */
+export async function audit() {
+  const all = await everything();
   const byAccount = new Map<string, number>();
   for (const j of all.filter((i) => i.pk.startsWith('JOURNAL#'))) {
     expect(j.postings.reduce((s: number, p: any) => s + p.amount, 0)).toBe(0);

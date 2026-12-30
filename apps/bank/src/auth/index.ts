@@ -4,11 +4,13 @@ import type Provider from 'oidc-provider';
 import { NameTakenError, accountOf, assertNameFree, openAccount } from '../lib/bank.ts';
 import { brand } from '../lib/brand.ts';
 import { env, now, settings } from '../lib/db.ts';
+import { bankKeys } from '../lib/interbank.ts';
 import { logoSvg } from '../lib/look.ts';
 import { nodeBridge, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
 import { parseDeclaration, parseTestName, readIcChip } from '../lib/opening.ts';
 import { closedReason, getApproval, latestApproval } from '../lib/approvals.ts';
 import { markPhone } from '../lib/transfers.ts';
+import { sendingText } from '../pages/views.ts';
 import { TICK_JS, approvePage, loginPage, messagePage, openPage, phonePage, phoneRegisterPage, phoneStartPage } from '../pages/pages.ts';
 import { authenticationOptions, finishRegistration, registrationOptions, verifyPasskey } from './passkey.ts';
 import { MERCHANT_PATHS, merchantRequest } from './merchant.ts';
@@ -211,13 +213,18 @@ async function route(provider: Provider, host: string, req: IncomingMessage, res
       const userId = await verifyPasskey(host, x.challenge, await readJson(req));
       if (userId !== x.userId) throw new HttpError(403, '口座の持ち主のパスキーではありません。');
       const result = await x.execute();
-      if (result !== 'DONE') throw new HttpError(409, closedReason(x, result));
+      if (result !== 'DONE' && result !== 'SENDING') throw new HttpError(409, closedReason(x, result));
       const at = (await getApproval(x.id))!.doneAt!;
-      return json(res, { doneAt: `${Number(at.slice(5, 7))}月${Number(at.slice(8, 10))}日 ${at.slice(11, 16)}` });
+      return json(res, { doneAt: `${Number(at.slice(5, 7))}月${Number(at.slice(8, 10))}日 ${at.slice(11, 16)}`, ...(result === 'SENDING' && sendingText()) });
     }
   }
 
-  // お店からの請求と返金。利用者のブラウザは使わない
+  // ほかの銀行が、この銀行の署名を確かめるための公開鍵。ログインの鍵（/jwks）とは別
+  if (get && path === '/.well-known/jwks.json') {
+    return void res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'public, max-age=300' }).end(JSON.stringify(await bankKeys()));
+  }
+
+  // お店からの請求と返金、ほかの銀行からの照会と入金の依頼。利用者のブラウザは使わない
   if (post && MERCHANT_PATHS.includes(path)) {
     const r = await merchantRequest(path, await readText(req));
     return json(res, r.body, r.status);

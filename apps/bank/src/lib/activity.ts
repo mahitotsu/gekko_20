@@ -17,7 +17,7 @@ export interface Totals {
   out: number;
   /** out のうち、AI 用カードでの買い物 */
   cardSpent: number;
-  /** 買い物の返品と、申し出による返金。戻し先が、カードか普通預金かを問わない */
+  /** 買い物の返品と、申し出による返金と、届かずに戻った振込。戻し先が、カードか普通預金かを問わない */
   refunded: number;
   /** AI 用カードへ取り分けた額と、解約で普通預金に戻した額 */
   setAside: number; returned: number;
@@ -33,8 +33,8 @@ export interface Activity {
 }
 
 const isMove = (l: Line) => l.category === '振替';
-/** 解約した後の返金と、申し出による返金は、普通預金に入る */
-const isRefund = (l: Line) => l.amount > 0 && /^(card|report)-refund-/.test(l.journalId);
+/** 解約した後の返金、申し出による返金、届かずに戻った振込は、普通預金に入る */
+const isRefund = (l: Line) => l.amount > 0 && /^(card|report|transfer)-refund-/.test(l.journalId);
 /** 入金に数えるもの。取り分けの戻しと返金は数えない */
 export const isIncome = (l: Line) => l.amount > 0 && !isMove(l) && !isRefund(l);
 const sum = (ls: Line[]) => ls.reduce((n, l) => n + Math.abs(l.amount), 0);

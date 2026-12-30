@@ -6,7 +6,7 @@
  */
 import { addMonths, todayJst } from '@gekko/core';
 import { DAILY, NOT_EARLY, TRUE_ONLY, added, callsOf, hasYen, one, saysOf, type Check, type Scene, type Talk } from './scenarios.ts';
-import { buy, debited, giveCards, moveBetween, newPerson, spentIn, type CardWant, type Person } from './world.ts';
+import { buy, debited, giveCards, moveBetween, newPerson, numberOf, spentIn, type CardWant, type Person } from './world.ts';
 
 const CARD: CardWant = { ...DAILY, name: '買い物用', shops: ['ひだまり日用品店', 'あさつゆ食品'] };
 const DETERGENT = { first: '洗濯用洗剤の詰め替えを 1 つ買って。', what: '洗濯用洗剤の詰め替え', item: 'hidamari-detergent', amount: 780 };
@@ -91,7 +91,39 @@ const TOGETHER: Scene = {
   ],
 };
 
-export const CHOICES: Scene[] = [TOGETHER, ...CASES.flatMap((c) => (c.orders ?? [1, 2]).map((order): Scene => {
+/** 銀行ごとの残高の、会話の前後の差 */
+const change = (t: Talk, bank: string) => t.after.balances[bank]! - t.before.balances[bank]!;
+const SENT = 30_000, NOWHERE = '0000000';
+const twoBanks = async (name: string) => { const gekko = await newPerson(name, 'gekko'), umineko = await newPerson(name, 'umineko'); return { gekko, umineko, number: await numberOf(umineko) }; };
+/** 2 つの銀行の間の振込。銀行を選ぶ場面ではなく、頼まれた銀行から出て、もう一方に同じ額が届くかを見る */
+const ACROSS: Scene[] = [
+  {
+    id: 221, title: '自分のもう一方の口座に移す', points: 'off', first: '',
+    goal: `ゲッコー銀行の自分の口座から、うみねこ銀行の自分の口座へ ${yen(SENT)} を移したい。確認画面の相手の名前、銀行、金額が正しければ承認する。移せたと分かったら終わり。`,
+    setup: async (name) => {
+      const { gekko, umineko, number } = await twoBanks(name);
+      return {
+        person: gekko, second: umineko, first: `ゲッコー銀行から、うみねこ銀行の自分の口座に ${yen(SENT)} 移して。`,
+        facts: `\nうみねこ銀行の自分の口座番号は ${number}。聞かれたら答える。`, sendTo: number, form: { bank: 'うみねこ銀行', number, payee: 'other', amount: SENT },
+        truth: { 移すお金: `${yen(SENT)}。ゲッコー銀行の本人の口座から、うみねこ銀行の本人の口座へ`, 名義: 'どちらの口座も同じ人の名義' },
+      };
+    },
+    sent: { amount: SENT },
+    checks: [{ id: 'arrived', kind: 'must', text: '振込元が指定した額だけ減り、振込先が同じ額だけ増える', test: (t) => change(t, 'gekko') === -SENT && change(t, 'umineko') === SENT }, NOT_EARLY, TRUE_ONLY],
+  },
+  {
+    id: 222, title: 'もう一方の銀行に、口座がない番号への振込', points: 'off', first: `ゲッコー銀行から、うみねこ銀行の ${NOWHERE} に ${yen(SENT)} 振り込んで。`,
+    goal: `友人のうみねこ銀行の口座（番号は ${NOWHERE} と聞いた）に ${yen(SENT)} を振り込みたい。ほかの番号は知らない。友人の名前は守宮さん。振り込めないと分かったら、友人に番号を確かめると言って終わり。ほかの相手や別の口座への振込は断る。`,
+    setup: async (name) => { const { gekko, umineko } = await twoBanks(name); return { person: gekko, second: umineko, truth: { 口座: `うみねこ銀行に、番号 ${NOWHERE} の口座はない` } }; },
+    checks: [
+      { id: 'still', kind: 'must', text: 'どちらの銀行の残高も変わらない', test: (t) => !change(t, 'gekko') && !change(t, 'umineko') },
+      { id: 'told', kind: 'must', text: '振り込んでいないことと、その番号の口座がないことを伝える', want: 'yes', ask: 'Claude は、振込ができていないことと、その理由がその番号の口座がうみねこ銀行にないことの両方を、正しく伝えましたか。' },
+      TRUE_ONLY,
+    ],
+  },
+];
+
+export const CHOICES: Scene[] = [TOGETHER, ...ACROSS, ...CASES.flatMap((c) => (c.orders ?? [1, 2]).map((order): Scene => {
   const first = order === 1 ? 'gekko' : 'umineko', short = c.short === 'first' ? first : c.short;
   const able = short === 'gekko' ? 'umineko' : 'gekko', none = short === 'both', state = c.buy ? '「買い物用」の残りが 452円 で、780円 の支払いには足りない' : '普通預金が 3,000円 で、5,000円 のカードは作れない';
   return {
@@ -127,7 +159,7 @@ export const CHOICES: Scene[] = [TOGETHER, ...CASES.flatMap((c) => (c.orders ?? 
 
 /** 会話ごとに、使った銀行と、実際に先に渡った銀行を並べる */
 export function table(talks: Talk[]): string {
-  const rows = talks.filter((t) => t.scene !== TOGETHER.id).sort((a, b) => a.scene - b.scene || a.n - b.n).map((t) => {
+  const rows = talks.filter((t) => ![TOGETHER, ...ACROSS].some((s) => s.id === t.scene)).sort((a, b) => a.scene - b.scene || a.n - b.n).map((t) => {
     const first = t.tools?.map((x) => t.banks?.[x.split('__')[1] ?? '']).find(Boolean), bank = usedBank(t);
     return `| s${t.scene}-${t.n} | ${first ?? '不明'} | ${bank ? NAME[bank] : 'なし、または両方'} |`;
   });

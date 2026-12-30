@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { accountOf } from '../lib/bank.ts';
 import { detailOf, notReportable, shopOf, transactionsOf, type Detail, type ReportKind } from '../lib/lookup.ts';
 import { ReportError, cancelReport, getReport, isOpen, prepareReport, reportNumbered, reportOn, reportsOf, submitReport, withdrawReport, type Report } from '../lib/reports.ts';
+import { settleOutgoing } from '../lib/transfers.ts';
 import { screens } from './screens.ts';
 
 const say = (text: string) => ({ content: [{ type: 'text' as const, text }] });
@@ -35,6 +36,7 @@ function notesOf(r: Report): string[] {
     '返金するかどうかは、担当者が調べて決めます。',
   ];
   if (tx.to?.own) return ['担当者が、相手に、自分で振り込んで返すよう頼みます。相手が応じなければ、お金は戻りません。', ...(kind === 'scam_transfer' ? ['警察への届け出は、ご本人がします（緊急は 110、相談は #9110）。'] : [])];
+  if (tx.to?.peer && kind === 'wrong_transfer') return ['担当者が、振込先の銀行を通じて、相手に返すよう頼みます。相手が応じたら、相手が振り込んで返します。応じなければ、お金は戻りません。'];
   if (kind === 'wrong_transfer') return ['担当者が、振込先の銀行を通じて、相手に返還を頼みます。相手が承諾しなければ、お金は戻りません。', '手数料はかかりません。'];
   return ['担当者が、振込先の銀行に、相手の口座を止めるよう頼みます。', '戻る額は、相手の口座に残っている額が上限です。引き出されていれば、戻りません。', '警察への届け出は、ご本人がします（緊急は 110、相談は #9110）。'];
 }
@@ -63,6 +65,7 @@ async function detailText(userId: string, d: Detail): Promise<string> {
     ...(d.biller ? [`明細の名義について: ${d.biller.about}`] : []),
     ...(c ? [`AI 用カード「${card?.name ?? shopOf(c)}」（${card?.status === 'ACTIVE' ? '使える状態' : card?.status === 'STOPPED' ? '停止中' : '解約済み'}）で、${shopOf(c)} の注文 ${c.orderId} を支払ったもの。Claude などの AI から依頼された支払い。取引番号は ${c.number ?? 'なし'}${c.refunded ? `。${yen(c.refunded)} が返金済み` : ''}`] : []),
     ...(t ? [`相手は ${t.name}（${t.bank} 末尾 ${t.number.slice(-4)}）。本人のパスキーで承認された。${t.first ? '用意した時点で、初めての相手だった' : '用意した時点で、候補にある相手だった'}`] : []),
+    ...(d.from ? [`${d.from}からの振込`] : []),
     ...(l.amount < 0 ? [others.length ? `同じ${t ? '名前の相手' : '請求元'}への、ほかの出金は ${others.length} 件。新しい順に ${others.slice(0, 4).map((o) => `${o.at.slice(0, 10)} ${o.description} ${yen(-o.amount)}`).join('、')}` : `調べられる期間に、同じ${t ? '名前の相手' : '請求元'}への、ほかの出金はない`] : []),
     filed ? `この取引は、受付番号 ${filed.number} で申し出を受け付けている。状態は「${STATUS[filed.status]}」` : kinds.length ? `受け付けられる申し出: ${kinds.map((k) => `${k}（${KIND[k]}）`).join('、')}` : `申し出は受け付けられない。${why}`,
   ].map((x, i) => (i ? `- ${x}` : x)).join('\n');
@@ -84,6 +87,7 @@ export function registerReports(server: McpServer, userId: string, noAccount: st
   }, async ({ day, amount, name }) => {
     const a = await accountOf(userId);
     if (!a) return error(noAccount);
+    await settleOutgoing(userId);
     if (!day && !amount && !name) return error('日付、金額、名前のどれかを指定してください。');
     const plain = (s: string) => s.normalize('NFKC').replace(/\s/g, '').toLowerCase();
     const all = await transactionsOf(a);

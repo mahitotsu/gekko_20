@@ -5,15 +5,15 @@ import { executePlan, executeResume, getPlan, getResume, planChallenge, readCard
 import { now } from './db.ts';
 import { latestOf, type ApprovalKind, type ApprovalStatus } from './latest.ts';
 import { checkChallenge, executeCheck, getCheck } from './payments.ts';
-import { challengeOf, executeTransfer, getTransfer } from './transfers.ts';
+import { challengeOf, executeTransfer, getTransfer, type TransferStatus } from './transfers.ts';
 
 export interface Approval {
-  kind: ApprovalKind; id: string; userId: string; status: ApprovalStatus;
+  kind: ApprovalKind; id: string; userId: string; status: ApprovalStatus | TransferStatus;
   /** 署名の対象。保存済みの内容から毎回計算する */
   challenge: string;
   view: () => Promise<ApproveView>;
   /** 必ず、持ち主のパスキーの署名を challenge で検証した後に呼ぶ */
-  execute: () => Promise<ApprovalStatus>;
+  execute: () => Promise<ApprovalStatus | TransferStatus>;
   doneAt?: string;
 }
 
@@ -22,7 +22,7 @@ const find: Record<ApprovalKind, (id: string) => Promise<Approval | undefined>> 
     const r = await getTransfer(id);
     if (!r) return undefined;
     const t = r.transfer;
-    return { kind: 'transfer', id, userId: t.userId, status: r.status, challenge: challengeOf(t), view: async () => transferView(t, now()), execute: () => executeTransfer(t), doneAt: t.doneAt };
+    return { kind: 'transfer', id, userId: t.userId, status: r.status, challenge: challengeOf(t), view: async () => transferView(t, now()), execute: () => executeTransfer(t), doneAt: t.doneAt ?? t.sentAt };
   },
   async card(id) {
     const r = await getPlan(id);
@@ -54,5 +54,5 @@ export async function latestApproval(userId: string): Promise<Approval | undefin
   const l = await latestOf(userId);
   return l && find[l.kind](l.id);
 }
-export const closedReason = (a: Approval, status: ApprovalStatus = a.status) =>
+export const closedReason = (a: Approval, status: Approval['status'] = a.status) =>
   (status === 'PENDING' ? '実行できませんでした。もう一度お試しください。' : closedText(a.kind, status));

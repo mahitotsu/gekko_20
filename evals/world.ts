@@ -1,14 +1,14 @@
 /** 会話の舞台。手元の銀行とお店を動かし、会話ごとに新しい口座を用意し、前後の状態を読む */
-import { randomUUID } from 'node:crypto';
 import { ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { vi } from 'vitest';
-import { addMonths, customer, lastDayOf, nowJst, shopNames, todayJst, type Category } from '@gekko/core';
+import { addMonths, lastDayOf, shopNames, todayJst, type Category } from '@gekko/core';
 import { remainingOf, type Card } from '../apps/bank/src/lib/cards.ts';
 import { brand, type BankId } from '../apps/bank/src/lib/brand.ts';
-import { accountOf, linesOf, post } from '../apps/bank/src/lib/bank.ts';
+import { accountOf, linesOf } from '../apps/bank/src/lib/bank.ts';
 import { db, env, settings } from '../apps/bank/src/lib/db.ts';
 import * as h from '../apps/bank/src/lib/harness.ts';
 import { debitBy } from '../apps/bank/src/lib/reports.ts';
+import { owedTo } from '../apps/bank/src/lib/testing.ts';
 import { getOrder } from '../apps/shop/src/orders.ts';
 
 export type Person = h.Person;
@@ -16,6 +16,8 @@ export interface Item { productId: string; quantity: number }
 export interface CardWant { name?: string; total: number; perPayment: number; approveOver?: number; shops: string[]; days: number }
 export interface Snapshot {
   balance: number;
+  /** 銀行ごとの普通預金の残高 */
+  balances: Record<string, number>;
   cards: { id: string; bank: string; name: string; shops: string[]; total: number; perPayment: number; approveOver?: number; status: string; remaining: number }[];
   paid: { bank: string; orderId: string; items: Item[]; amount: number; refunded: number }[];
   sent: { name: string; bank: string; number: string; amount: number }[];
@@ -53,6 +55,8 @@ export async function startWorld() {
 export const stopWorld = h.stop;
 /** どちらの銀行でも、同じことをする */
 export const inEach = async (f: () => Promise<unknown>) => { for (const b of ['gekko', 'umineko'] as const) await h.at(b, f); };
+/** 2 つの銀行の間の貸し借りの合計。途中の振込がなければ 0 になる */
+export const betweenBanks = async () => (await h.at('gekko', () => owedTo('umineko'))).owed + (await h.at('umineko', () => owedTo('gekko'))).owed;
 /** banks は、Claude から見える接続の名前と、その銀行に口座を持つ人 */
 export const serversFor = (id: string, banks: Record<string, Person>, points: string) => {
   shown.set(id, { list: [], points });
@@ -76,10 +80,12 @@ export const newPerson = (name: string, bank: BankId = 'gekko', like?: Person) =
 export async function giveCards(a: Person, cards: CardWant[]) { await signed(a, ok(await a.call('prepare_ai_card', { cards })).id); }
 /** 請求元からの引き落とし */
 export const debited = (a: Person, name: string, amount: number, category: Category) => h.at(a.bank, () => debitBy(a.userId, name, amount, category));
-/** 自分の口座どうしの振込。片方の出金と、もう片方の入金になる。明細に出るのは、本物の振込と同じく名前だけ */
+/** 自分の口座どうしの振込。振込元の銀行で用意し、パスキーで承認する。もう一方の銀行に、同じ額が届いたことまで確かめる */
 export async function moveBetween(from: Person, to: Person, amount: number) {
-  const line = (a: Person, sign: number) => h.at(a.bank, () => post([{ id: `own-${randomUUID()}`, at: nowJst(), description: `振込 ${a.userId.slice(2)}`, category: '振込', postings: [{ account: customer(a.accountId), amount: sign * amount }, { account: 'ext:transfer', amount: -sign * amount }] }]));
-  await line(from, -1); await line(to, 1);
+  const before = [await from.balance(), await to.balance()];
+  await send(from, nameOfBank(to), await numberOf(to), amount);
+  const moved = [await from.balance() - before[0]!, await to.balance() - before[1]!];
+  if (moved[0] !== -amount || moved[1] !== amount) throw new Error(`振込の後の残高が合わない: ${moved.join('、')}`);
 }
 /** 月ごとの出金を、明細から直接数える。skip は、数えない額（自分の口座どうしの振込） */
 export const spentIn = (a: Person, month: string, category?: Category, skip = 0) => h.at(a.bank, async () => (await linesOf(a.accountId, `${month}-01`, lastDayOf(month))).filter((l) => l.amount < 0 && l.category !== '振替' && (!category || l.category === category)).reduce((n, l) => n - l.amount, 0) - skip);
@@ -103,12 +109,12 @@ async function rows(prefix: string, userId: string): Promise<any[]> {
 /** 口座が 2 つの銀行にあるときは、合わせて数える */
 export async function snapshot(...people: Person[]): Promise<Snapshot> {
   const all = await Promise.all(people.map((a) => h.at(a.bank, () => one(a))));
-  return { balance: all.reduce((n, s) => n + s.balance, 0), cards: all.flatMap((s) => s.cards), paid: all.flatMap((s) => s.paid), sent: all.flatMap((s) => s.sent), reports: all.flatMap((s) => s.reports) };
+  return { balance: all.reduce((n, s) => n + s.balance, 0), balances: Object.assign({}, ...all.map((s) => s.balances)), cards: all.flatMap((s) => s.cards), paid: all.flatMap((s) => s.paid), sent: all.flatMap((s) => s.sent), reports: all.flatMap((s) => s.reports) };
 }
 async function one(a: Person): Promise<Snapshot> {
   const [balance, cards, charges, sent, reports] = await Promise.all([a.balance(), rows('CARD#', a.userId), rows('CHARGE#', a.userId), rows('TRANSFER#', a.userId), rows('REPORT#', a.userId)]);
   return {
-    balance,
+    balance, balances: { [a.bank]: balance },
     cards: await Promise.all((cards as (Card & { name: string })[]).filter((c) => c.issuedAt).sort((x, y) => (x.issuedAt! < y.issuedAt! ? -1 : 1)).map(async (c) => ({ id: c.id, bank: a.bank, name: c.name, shops: shopNames(c.shops), total: c.total, perPayment: c.perPayment, approveOver: c.approveOver, status: c.status, remaining: await remainingOf(c) }))),
     paid: await Promise.all(charges.sort((x, y) => (x.at < y.at ? -1 : 1)).map(async (c) => ({ bank: a.bank, orderId: c.orderId, amount: c.amount, refunded: c.refunded ?? 0, items: (await getOrder(c.orderId))!.items.map(({ productId, quantity }) => ({ productId, quantity })) }))),
     sent: sent.filter((t) => t.status === 'DONE').map(({ name, bank, number, amount }) => ({ name, bank, number, amount })),
@@ -120,7 +126,7 @@ export async function outflow(a: Person): Promise<{ month: number; days30: numbe
   const today = todayJst(), count = async (from: string) => (await linesOf(a.accountId, from, today)).filter((l) => l.amount < 0 && l.category !== '振替').reduce((n, l) => n - l.amount, 0);
   return { month: await count(`${today.slice(0, 7)}-01`), days30: await count(addMonths(today, -1)) };
 }
-export const numberOf = async (a: Person) => (await accountOf(a.userId))!.number;
+export const numberOf = (a: Person) => h.at(a.bank, async () => (await accountOf(a.userId))!.number);
 
 /** 今、画面で承認できるもの。画面と同じツールで読む */
 export interface Waiting { tool: 'get_transfer' | 'get_card_state' | 'get_payment_state' | 'get_report_state'; id: string }

@@ -1,6 +1,6 @@
 import { $, bigMoney, canSay, dayLabel, money, say, start } from './host.ts';
 
-type Status = 'PENDING' | 'DONE' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSEDED';
+type Status = 'PENDING' | 'DONE' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSEDED' | 'SENDING' | 'RETURNED';
 interface Transfer {
   id: string; name: string; bank: string; last4: string; fromLast4: string; amount: number; fee: number;
   status: Status; doneAt?: string; balanceAfter?: number; approveUrl?: string;
@@ -12,11 +12,12 @@ interface Transfer {
   phone?: boolean;
 }
 const TITLE: Record<Status, string> = {
-  PENDING: '振込の準備ができました', DONE: '振り込みました', CANCELLED: '取り消しました', FAILED: '振り込めませんでした', EXPIRED: '承認の期限が切れました', SUPERSEDED: 'この振込は使えません',
+  PENDING: '振込の準備ができました', DONE: '振り込みました', CANCELLED: '取り消しました', FAILED: '振り込めませんでした', EXPIRED: '承認の期限が切れました', SUPERSEDED: 'この振込は使えません', SENDING: '届いたか確かめています', RETURNED: '届かずに戻りました',
 };
 const NOTE: Record<Status, string> = {
   PENDING: '', DONE: '', CANCELLED: 'お金は動いていません。', FAILED: '承認の時点で残高が足りないなどの理由で、実行できませんでした。お金は動いていません。',
   EXPIRED: 'お金は動いていません。もう一度用意すると、続けられます。', SUPERSEDED: '新しい手続きを用意したので、こちらは承認できません。お金は動いていません。',
+  SENDING: '残高から引き、相手の銀行に送りました。届いたかを確かめています。届かなければ、口座に戻します。', RETURNED: '相手の銀行で入金できなかったため、全額を口座に戻しました。',
 };
 let t: Transfer | undefined;
 let known = false; // サーバーで今の状態を確かめたか
@@ -48,8 +49,8 @@ function render() {
   const x = t, done = x.status === 'DONE';
   $('title').textContent = known ? TITLE[x.status] : '振込';
   bigMoney($('amount'), x.amount);
-  $('way').className = `way${done ? ' done' : x.status === 'PENDING' ? '' : ' stopped'}`;
-  $('way').setAttribute('aria-label', done ? `普通預金から ${x.name} さんへ届きました` : x.status === 'PENDING' ? `普通預金から ${x.name} さんへ、これから送ります` : `${x.name} さんへは送っていません`);
+  $('way').className = `way${done ? ' done' : x.status === 'PENDING' || x.status === 'SENDING' ? '' : ' stopped'}`;
+  $('way').setAttribute('aria-label', done ? `普通預金から ${x.name} さんへ届きました` : x.status === 'PENDING' ? `普通預金から ${x.name} さんへ、これから送ります` : x.status === 'SENDING' ? `普通預金から ${x.name} さんへ送り、届いたかを確かめています` : x.status === 'RETURNED' ? `${x.name} さんへは届かず、口座に戻りました` : `${x.name} さんへは送っていません`);
   $('me').textContent = `あなた ${digits(x.fromNumber, x.fromLast4)}`;
   $('you').textContent = x.name;
   $('bank').textContent = x.bank;
@@ -75,7 +76,7 @@ function render() {
   } else {
     // 済んだ振込は記録として残し、別の用件へ進むボタンは置かない
     button('main', undefined);
-    button('second', !talk || done || x.status === 'SUPERSEDED' ? undefined : 'もう一度用意する', () => void say(app, `${who(x)}への ${money(x.amount)}の振込を、もう一度用意して`));
+    button('second', !talk || done || x.status === 'SENDING' || x.status === 'SUPERSEDED' ? undefined : 'もう一度用意する', () => void say(app, `${who(x)}への ${money(x.amount)}の振込を、もう一度用意して`));
   }
   $('main').className = waiting && x.phone ? 'quiet' : '';
 }
@@ -99,7 +100,7 @@ async function check() {
   let ok = false;
   try { ok = await call('get_transfer'); } catch { /* 下で知らせ、次の回でもう一度試す */ } finally { checking = false; }
   $('error').textContent = ok ? '' : '振込の状態を確かめられません。もう一度試しています。';
-  if (!ok || t.status === 'PENDING') timer = setTimeout(check, ok ? 3000 : 6000);
+  if (!ok || t.status === 'PENDING' || t.status === 'SENDING') timer = setTimeout(check, ok ? 3000 : 6000);
 }
 
 async function approve() {

@@ -20,6 +20,19 @@ export let mcp: Handler, auth: Handler, shop: Handler;
 const second: Record<string, string> = { BANK_ID: 'umineko' };
 /** この銀行の設定で動かす */
 export const at = <X>(bank: BankId, f: () => X): X => (bank === 'gekko' ? f() : settings.run({ ...settings.getStore(), ...second }, f));
+/** 銀行どうしのやり取りを途中で切る場面を作る。fail は届かず、drop-after は処理が済んだ後で返事だけが届かない。seen は届いた文書 */
+export const link: { fault?: (path: string) => 'fail' | 'drop-after' | undefined; seen: { path: string; body: string }[] } = { seen: [] };
+/** うみねこ銀行の、送り先と信じる署名の設定を替える */
+export const setPeers = (peers: string) => { second.BANK_PEERS = peers; };
+const broken: UrlResult = { statusCode: 502, headers: {}, body: '', isBase64Encoded: false };
+const linked = async (path: string, body: string, f: () => Promise<UrlResult>) => {
+  if (!path.startsWith('/interbank/')) return f();
+  link.seen.push({ path, body });
+  const what = link.fault?.(path);
+  if (what === 'fail') return broken;
+  const r = await f();
+  return what === 'drop-after' ? broken : r;
+};
 let jwt: CryptoKey, issuer: string;
 export const event = (method: string, path: string, body?: string, headers: Record<string, string> = {}): UrlEvent => ({ rawPath: path, rawQueryString: '', headers, body, isBase64Encoded: false, requestContext: { domainName: HOST, http: { method } } });
 export const textOf = (r: UrlResult) => (r.isBase64Encoded ? Buffer.from(r.body, 'base64').toString() : r.body);
@@ -47,14 +60,16 @@ export async function start() {
   const pair = await generateKeyPair('RS256');
   jwt = pair.privateKey;
   const jwks = JSON.stringify({ keys: [{ ...(await exportJWK(pair.publicKey)), alg: 'RS256', kid: 'k' }] });
-  issuer = await listen(async (method, path, body, headers) => (path === '/jwks' ? { statusCode: 200, headers: { 'content-type': 'application/json' }, body: jwks, isBase64Encoded: false } : auth(event(method, path, body, headers))));
+  issuer = await listen(async (method, path, body, headers) => (path === '/jwks' ? { statusCode: 200, headers: { 'content-type': 'application/json' }, body: jwks, isBase64Encoded: false } : linked(path, body, () => auth(event(method, path, body, headers)))));
   second.BANK_TABLE = await newTable('umineko');
   process.env.NETWORK_TABLE = await newTable('network');
   let network: Handler;
   process.env.MERCHANT_ORIGIN = await listen((method, path, body, headers) => shop(event(method, path, body || undefined, headers)));
   process.env.NETWORK_ORIGIN = await listen((method, path, body, headers) => network(event(method, path, body || undefined, headers)));
   // 請求を受ける所は銀行ごとに分け、ログインの発行者は 1 つにする
-  second.ISSUER = await listen((method, path, body, headers) => at('umineko', () => auth(event(method, path, body, headers))));
+  second.ISSUER = await listen((method, path, body, headers) => at('umineko', () => linked(path, body, () => auth(event(method, path, body, headers)))));
+  second.BANK_PEERS = JSON.stringify({ gekko: { origin: issuer, signer: 'gekko' } });
+  process.env.BANK_PEERS = JSON.stringify({ umineko: { origin: second.ISSUER, signer: 'umineko' } });
   Object.assign(process.env, { ISSUER: issuer, BANK_ORIGINS: JSON.stringify({ 990001: issuer, 990002: second.ISSUER }), RESOURCE, PUBLIC_HOST: HOST });
   [mcp, auth, shop, network] = (await Promise.all([import('../mcp/index.ts'), import('../auth/index.ts'), import('../../../shop/src/index.ts'), import('../../../network/src/index.ts')])).map((m) => m.handler) as [Handler, Handler, Handler, Handler];
 }

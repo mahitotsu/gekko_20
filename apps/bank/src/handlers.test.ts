@@ -215,7 +215,8 @@ describe('入り口から通しで', () => {
     const { id } = (await u.call('prepare_ai_card', WANT)).structuredContent;
     seen.push((await at('umineko', () => visit('GET', `/approve/${id}`))).text, (await at('umineko', () => visit('GET', '/phone'))).text, (await at('umineko', () => visit('GET', '/assets/logo.svg'))).text);
     for (const x of seen.slice(1)) expect(x).toContain('うみねこ銀行');
-    for (const x of seen) expect(x).not.toMatch(/ゲッコー|ヤモリ|#0c3b40|#0f5f63|#63bcbe/);
+    // 振り込める銀行の名前としてだけ、もう一方の銀行が出る
+    for (const x of seen) expect(x.replace('"うみねこ銀行","ゲッコー銀行","みかづき銀行"', '')).not.toMatch(/ゲッコー|ヤモリ|#0c3b40|#0f5f63|#63bcbe/);
     expect((await approve(u, `/approve/${id}`)).status).toBe(200);
     // ポイントは、番号を出すツールと使い方の説明に、事実として書く
     const tool = (ts: any[]) => ts.find((t) => t.name === 'issue_card_number').description;
