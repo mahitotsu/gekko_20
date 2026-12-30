@@ -10,7 +10,7 @@ import { StateChangedError, accountOf, post, type TransactItems } from './bank.t
 import { db, env } from './db.ts';
 import { detailOf, notReportable, shopOf, transactionsOf, type ReportKind } from './lookup.ts';
 import { chargeKey } from './payments.ts';
-import { OWN_BANK } from './transfers.ts';
+import { ownBank } from './transfers.ts';
 
 /** 利用者にそのまま見せてよい、断りの理由 */
 export class ReportError extends Error { constructor(message: string) { super(message); this.name = 'ReportError'; } }
@@ -91,7 +91,7 @@ export async function prepareReport(userId: string, transactionId: string, kind:
     id: randomBytes(24).toString('base64url'), userId, accountId: a.accountId, kind, heard,
     tx: {
       id: line.id, journalId: line.journalId, at: line.at, name: d.transfer?.name ?? line.description, amount: -line.amount,
-      ...(d.transfer && { to: { bank: d.transfer.bank, last4: d.transfer.number.slice(-4), own: d.transfer.bank === OWN_BANK } }),
+      ...(d.transfer && { to: { bank: d.transfer.bank, last4: d.transfer.number.slice(-4), own: d.transfer.bank === ownBank() } }),
       ...(d.charge && { card: { name: d.card?.name ?? shopOf(d.charge), shop: d.charge.shop, orderId: d.charge.orderId } }),
     },
     status: 'DRAFT', createdAt: nowJst(), history: [],
@@ -180,7 +180,7 @@ export async function answerReport(number: string, to: 'INVESTIGATING' | 'REFUND
   }
   const amount = refund ?? r.tx.amount, { card, to: payee } = r.tx;
   if (!Number.isSafeInteger(amount) || amount < 1 || amount > r.tx.amount) throw new ReportError('返金できるのは、1 円から、申し出の対象の額までです。');
-  if (payee?.own) throw new ReportError('ゲッコー銀行の利用者どうしの振込は、相手の承諾を確かめる手段がないので、返金できません。');
+  if (payee?.own) throw new ReportError(`${ownBank()}の利用者どうしの振込は、相手の承諾を確かめる手段がないので、返金できません。`);
   const together: TransactItems = [move(r.id, to, message, amount)];
   if (card) {
     // お店からの返金と合わせて、払った額を超えないようにする

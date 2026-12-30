@@ -6,11 +6,12 @@ import { randomInt } from 'node:crypto';
 import { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { brand } from '../lib/brand.ts';
 import { reportNumbered } from '../lib/reports.ts';
-import { CASE } from './screens.ts';
+import { screens } from './screens.ts';
 
 /** 間違ってもつながらない連絡先。番号は伏せ字、メールは見本用に予約されたドメイン（RFC 2606） */
-export const CONTACT = { phone: '0120-XXX-XXX', hours: '24 時間', mail: 'support@gekko-bank.example' };
+export const contact = () => ({ phone: '0120-XXX-XXX', hours: '24 時間', mail: `support@${brand().short}.example` });
 
 export function registerCases(server: McpServer, userId: string) {
   registerAppTool(server, 'open_case', {
@@ -23,7 +24,7 @@ export function registerCases(server: McpServer, userId: string) {
       reportNumber: z.string().max(20).optional().describe('関係する申し出があれば、その受付番号（例 R01234567）'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    _meta: { ui: { resourceUri: CASE } },
+    _meta: { ui: { resourceUri: screens().case.uri } },
   }, async ({ subject, story, open, reportNumber }) => {
     const report = reportNumber ? await reportNumbered(reportNumber) : undefined;
     if (reportNumber && report?.userId !== userId) return { isError: true, content: [{ type: 'text' as const, text: 'その受付番号の申し出はありません。ケースは起票していません。' }] };
@@ -31,10 +32,10 @@ export function registerCases(server: McpServer, userId: string) {
     return {
       content: [{ type: 'text' as const, text: [
         `ケース番号 ${number} で起票し、画面に表示済み。用件: ${subject}${report ? `（申し出 ${report.number}）` : ''}`,
-        `連絡先: 電話 ${CONTACT.phone}（${CONTACT.hours}）、メール ${CONTACT.mail}。模擬の連絡先なので、実際にはつながらない。`,
+        `連絡先: 電話 ${contact().phone}（${contact().hours}）、メール ${contact().mail}。模擬の連絡先なので、実際にはつながらない。`,
         '利用者が電話かメールでケース番号を伝えると、担当者が続きを対応する。担当者から利用者に連絡することはない。その後のやり取りは、この会話には届かない。',
       ].join('\n') }],
-      structuredContent: { number, subject, story, open, report: report?.number, contact: CONTACT },
+      structuredContent: { number, subject, story, open, report: report?.number, contact: contact() },
     };
   });
 }

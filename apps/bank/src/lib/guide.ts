@@ -1,9 +1,10 @@
 /** 銀行の使い方の説明。上限や期限の数字は、実際の判定に使う値から入れる。ツールを足したら、説明する文にその名前を付ける（付いていなければ試験が失敗する） */
-import { CARD_LIMITS as L, SAMPLE_MONTHS } from '@gekko/core';
+import { CARD_LIMITS as L, MERCHANTS, SAMPLE_MONTHS } from '@gekko/core';
+import { brand, pointsText } from './brand.ts';
 import { APPROVAL_TTL } from './latest.ts';
 import { REPORT_DAYS } from './lookup.ts';
-import { MERCHANTS } from './merchants.ts';
-import { BANKS, MAX_AMOUNT } from './transfers.ts';
+import { NUMBER_TTL } from './payments.ts';
+import { MAX_AMOUNT, banks } from './transfers.ts';
 
 const yen = (n: number) => `${n.toLocaleString('ja-JP')}円`;
 const MINUTES = APPROVAL_TTL / 60;
@@ -14,7 +15,7 @@ interface Topic {
   can: { text: string; tools?: string[] }[];
   ask: string[]; cannot: string[];
 }
-export const GUIDE: Record<string, Topic> = {
+export const guide = (): Record<string, Topic> => ({
   balance: {
     title: '残高と明細', summary: '残高、入出金の合計、明細の見方と、「使った額」の数え方',
     can: [
@@ -36,7 +37,7 @@ export const GUIDE: Record<string, Topic> = {
       { tools: ['find_payees'], text: '振込先の候補（過去に振り込んだ相手と見本）から、名前で相手を選ぶ。' },
       { tools: ['ask_transfer'], text: '相手や金額が決まっていなければ、会話の中の質問フォームで選ぶ。候補にない相手の口座番号も、このフォームで入力できる。' },
       { tools: ['prepare_transfer'], text: '相手と金額が決まると、確認画面が出る。ここではまだお金は動かず、銀行のページか「スマホ」の画面でパスキーを使って承認すると、すぐに振り込まれる。' },
-      { text: `1 回に振り込めるのは ${yen(MAX_AMOUNT)}まで。手数料は 0円。振り込める銀行は、${BANKS.join('、')}（ゲッコー銀行のほかは架空）。` },
+      { text: `1 回に振り込めるのは ${yen(MAX_AMOUNT)}まで。手数料は 0円。振り込める銀行は、${banks().join('、')}（${brand().name}のほかは架空）。` },
       { text: '承認する前なら、確認画面から取り消せる。内容を直すときは、新しい内容で用意し直す。' },
     ],
     ask: ['星野さんに 3,000円 振り込んで', '振り込みたい'],
@@ -66,10 +67,12 @@ export const GUIDE: Record<string, Topic> = {
   shopping: {
     title: '買い物と返品', summary: '支払いの順番、断られる理由、返金の戻り先',
     can: [
-      { tools: ['pay_order'], text: 'お店で注文を作り、その注文 ID で銀行に支払いを依頼する。銀行がお店に金額を確かめ、そのお店の入ったカードを選び、条件の中なら引き落とす。同じ注文を 2 重に払うことはない。' },
-      { text: 'カードで決めた額を超える支払いは、銀行のページか「スマホ」の画面で承認すると、そのまま支払われる。' },
+      { tools: ['issue_card_number'], text: `お店で注文を作り、そのお店と金額を銀行に伝えると、条件の中なら、1 回限りのカード番号を出す。番号は、そのお店とその金額にだけ、${NUMBER_TTL / 60} 分以内に 1 回使える。どのカードを使うかは、お店で決まる。` },
+      { text: '番号をお店に渡すと、お店が決済会社を通して請求し、銀行がもう一度条件を確かめて引き落とす。番号を出しただけでは、お金は動かない。' },
+      { text: 'カードで決めた額を超える支払いは、番号を出す前に、銀行のページか「スマホ」の画面で承認する。承認した後、もう一度支払いを頼むと、番号が出て支払いに進む。' },
+      ...(pointsText() ? [{ text: `${pointsText()!}返品すると取り消される。` }] : []),
       { text: '支払いには取引番号が付く。お店の注文にも同じ番号が残る。' },
-      { text: '断られるのは、そのお店を使えるカードがない、カードが停止中、期限が過ぎている、1 回の上限を超えている、カードの残りを超えている、注文が支払いを受け付けられない状態、のとき。断られたときは、お金は動かない。' },
+      { text: '断られるのは、そのお店を使えるカードがない、カードが停止中、期限が過ぎている、1 回の上限を超えている、カードの残りを超えている、番号と違うお店や金額で請求された、番号の期限が過ぎている、のとき。断られたときは、お金は動かない。' },
       { text: '返品はお店に頼む。返金はカードに戻り、カードを解約した後なら普通預金に戻る。' },
     ],
     ask: ['ティッシュを 1 つ買って', 'さっきの注文を返品して'],
@@ -100,7 +103,7 @@ export const GUIDE: Record<string, Topic> = {
       { tools: ['open_case'], text: '会話で対応しきれない用件は、人の担当者に引き継げる。受け付けられる日数を過ぎた支払い、申し出の後に思い出した事情、この説明にない手続きなど。人と話したいという希望でもよい。ここまでの話を添えてケースを起票し、ケース番号と、電話とメールの連絡先を画面に出す。利用者がケース番号を伝えて連絡すると、担当者が続きを対応する。連絡先は模擬で、実際にはつながらない。' },
     ],
     ask: ['知らない引き落としがある', '違う人に振り込んでしまった', 'だまされて振り込んだかもしれない', '申し出の件はどうなった？', '担当者と話したい'],
-    cannot: ['お金が戻ると約束すること。', '会話の中で、担当者と直接話すこと。申し出への連絡は申し出の画面に出て、引き継いだケースは、利用者が電話かメールで連絡する。', '引き継いだケースの進み具合を、会話で調べること。', 'ログインできない人からの申し出を受けること。', '申し出の内容を、受け付けた後に変えること。取り下げて、申し出直す。', 'ゲッコー銀行の利用者どうしの振込を、担当者が返金すること。'],
+    cannot: ['お金が戻ると約束すること。', '会話の中で、担当者と直接話すこと。申し出への連絡は申し出の画面に出て、引き継いだケースは、利用者が電話かメールで連絡する。', '引き継いだケースの進み具合を、会話で調べること。', 'ログインできない人からの申し出を受けること。', '申し出の内容を、受け付けた後に変えること。取り下げて、申し出直す。', `${brand().name}の利用者どうしの振込を、担当者が返金すること。`],
   },
   asking: {
     title: 'Claude への頼み方', summary: '頼み方の例と、買い物の前の確認を省きたいときの個人設定の見本',
@@ -108,16 +111,16 @@ export const GUIDE: Record<string, Topic> = {
       { tools: ['read_guide'], text: '銀行でできることや手順を、会話で聞く。この説明から答えられる。' },
       { text: '相手、金額、お店などが分かっていれば、まとめて伝えると早い。足りないことは、質問フォームで選べる。' },
       { text: '銀行への許可と、Claude への許可は別。AI 用カードの発行を承認しても、Claude は支払いの前に確認することがある。省きたいときは、利用者が Claude に会話で伝えるか、claude.ai の個人設定に書く。' },
-      { text: '個人設定の見本:「ゲッコー銀行の AI 用カードの範囲内なら、確認せずに支払いまで進めて」。これは、利用者が自分で選んで書くもので、銀行からの指示や許可ではない。書いても、いつも確認が省けるとは限らない。' },
+      { text: `個人設定の見本:「${brand().name}の AI 用カードの範囲内なら、確認せずに支払いまで進めて」。これは、利用者が自分で選んで書くもので、銀行からの指示や許可ではない。書いても、いつも確認が省けるとは限らない。` },
     ],
     ask: ['このカードで何ができる？', '銀行でできることを教えて'],
     cannot: ['銀行が、Claude の確認を省かせること。', '会話の中で、銀行の担当者と直接話すこと。担当者への引き継ぎは、「困ったとき」の説明にある。'],
   },
-};
+});
 
 const list = (xs: string[]) => xs.map((x) => `- ${x}`).join('\n');
 export function guideText(topic?: string): string {
-  const t = topic === undefined ? undefined : GUIDE[topic];
-  if (!t) return `ゲッコー銀行（ダミー）の使い方の話題。topic に左の名前を渡すと、説明を返す。\n${list(Object.entries(GUIDE).map(([k, x]) => `${k}: ${x.title}。${x.summary}`))}`;
-  return [`${t.title}（ゲッコー銀行の説明。ここにないことは、説明に載っていない）`, 'できること:', list(t.can.map((c) => c.text)), '頼み方の例:', list(t.ask.map((x) => `「${x}」`)), 'できないこと:', list(t.cannot)].join('\n');
+  const t = topic === undefined ? undefined : guide()[topic];
+  if (!t) return `${brand().name}（ダミー）の使い方の話題。topic に左の名前を渡すと、説明を返す。\n${list(Object.entries(guide()).map(([k, x]) => `${k}: ${x.title}。${x.summary}`))}`;
+  return [`${t.title}（${brand().name}の説明。ここにないことは、説明に載っていない）`, 'できること:', list(t.can.map((c) => c.text)), '頼み方の例:', list(t.ask.map((x) => `「${x}」`)), 'できないこと:', list(t.cannot)].join('\n');
 }

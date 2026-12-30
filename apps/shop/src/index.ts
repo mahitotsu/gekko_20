@@ -1,10 +1,10 @@
-/** ダミーのお店。Claude 用の MCP サーバーと、銀行とのやり取りの受け口。ログインはなく、個人情報も受け取らない */
+/** ダミーのお店。Claude 用の MCP サーバーと、決済会社が読む公開鍵。ログインはなく、個人情報も受け取らない */
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { fromResponse, toRequest, type UrlEvent, type UrlResult } from '../../bank/src/lib/lambda-http.ts';
 import { MARKET, PRODUCTS, SHOPS, shopName } from './catalog.ts';
 import { publicKeys } from './keys.ts';
-import { MAX_QUANTITY, ShopError, createOrder, getOrder, payOrder, returnOrder, signedOrder, statusOf, type Order } from './orders.ts';
+import { MAX_QUANTITY, ShopError, createOrder, getOrder, payOrder, returnOrder, statusOf, type Order } from './orders.ts';
 
 const yen = (n: number) => `${n.toLocaleString('ja-JP')}円`;
 const say = (text: string) => ({ content: [{ type: 'text' as const, text }] });
@@ -14,7 +14,7 @@ const refuse = (e: unknown) => {
 };
 const STATUS = { UNPAID: '未払い', PAID: '支払い済み。発送の準備中', REFUNDED: '返品済み。代金は支払いに使ったカードに返金した', EXPIRED: '支払いの期限が過ぎた。買うには注文を作り直す' };
 const describe = (o: Order) => [
-  `注文番号（注文 ID）: ${o.id}`, ...(o.number ? [`銀行の取引番号: ${o.number}`] : []), `お店: ${shopName(o.shop)}`, ...o.items.map((i) => `- ${i.name} ${yen(i.price)} × ${i.quantity}`),
+  `注文番号（注文 ID）: ${o.id}`, ...(o.number ? [`取引番号: ${o.number}`] : []), `お店: ${shopName(o.shop)}`, ...o.items.map((i) => `- ${i.name} ${yen(i.price)} × ${i.quantity}`),
   `合計: ${yen(o.amount)}（税込み、送料なし）`, `状態: ${STATUS[statusOf(o)]}`, 'お届け先: 月見市ひだまり町 1-2-3（架空の固定の住所）',
 ].join('\n');
 
@@ -50,10 +50,21 @@ function build(): McpServer {
 
   server.registerTool('create_order', {
     title: '注文を作る',
-    description: '注文を作り、注文 ID と合計を返す。この時点では、まだ支払っていない。支払いは、注文 ID を利用者の銀行に渡して行う（ゲッコー銀行なら pay_order）。1 件に入れられるのは同じお店の商品だけ。注文してから 30 分以内に支払う。',
+    description: '注文を作り、注文 ID と合計を返す。この時点では、まだ支払っていない。支払いは、利用者のカードの番号を pay_order に渡して行う。1 件に入れられるのは同じお店の商品だけ。注文してから 30 分以内に支払う。',
     inputSchema: z.object({ items: z.array(z.object({ productId: z.string().max(60), quantity: z.number().int().min(1).max(MAX_QUANTITY) })).min(1).max(10) }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, async ({ items }) => createOrder(items).then((o) => say(describe(o)), refuse));
+
+  server.registerTool('pay_order', {
+    title: '注文の代金を払う',
+    description: '注文の代金を、カード番号で支払う。カード番号は、利用者の銀行が、このお店とこの金額のために出した 1 回限りのものを使う。利用者が買うよう頼んだ注文にだけ使う。同じ注文をもう一度払おうとしても、2 重には引き落とさない。',
+    inputSchema: z.object({ orderId, cardNumber: z.string().max(40).describe('16 桁のカード番号') }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  }, async ({ orderId: id, cardNumber }) => payOrder(id, cardNumber).then(({ result, order, already }) => say([
+    result === 'PAID' ? (already ? 'この注文は支払い済みです。2 重には引き落としていません。' : '支払いが済みました。')
+      : result === 'DECLINED' ? 'このカード番号では支払えませんでした。お金は動いていません。理由は、お店には知らされません。カードを発行した銀行で確かめてください。'
+        : '引き落とされたかを、まだ確かめられません。同じカード番号で、もう一度 pay_order を呼んでください。2 重には引き落としません。',
+    describe(order)].join('\n')), refuse));
 
   server.registerTool('get_order', {
     title: '注文を見る', description: '注文の中身と、支払いの状態を調べる。', inputSchema: z.object({ orderId }), annotations: read,
@@ -80,14 +91,6 @@ export const handler = async (event: UrlEvent): Promise<UrlResult> => {
   try {
     if (path === '/mcp') return await fromResponse(await mcp.fetch(toRequest(event)));
     if (method === 'GET' && path === '/.well-known/jwks.json') return json(await publicKeys(), 200, 'public, max-age=300');
-    const m = path.match(/^\/orders\/([\w-]{20,64})(\/pay)?$/);
-    const order = m && (method === 'GET') === !m[2] ? await getOrder(m[1]!) : undefined;
-    if (order && !m![2]) return json({ order: await signedOrder(order) });
-    if (order && method === 'POST') {
-      const { payment } = (await toRequest(event).json().catch(() => ({}))) as { payment?: unknown };
-      if (typeof payment !== 'string' || payment.length > 200) return json({ error: '支払いトークンがありません' }, 400);
-      return json({ status: await payOrder(order, payment) });
-    }
     if (method === 'GET' && path === '/') {
       return { statusCode: 200, isBase64Encoded: false, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: `${MARKET}\n\n技術検証用の、実在しないお店です。Claude のコネクタからだけ使います。何も届かず、実際のお金も動きません。` };
     }

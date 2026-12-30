@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type Provider from 'oidc-provider';
 import { NameTakenError, accountOf, assertNameFree, openAccount } from '../lib/bank.ts';
-import { env, now } from '../lib/db.ts';
+import { brand } from '../lib/brand.ts';
+import { env, now, settings } from '../lib/db.ts';
+import { logoSvg } from '../lib/look.ts';
 import { nodeBridge, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
 import { parseDeclaration, parseTestName, readIcChip } from '../lib/opening.ts';
 import { closedReason, getApproval, latestApproval } from '../lib/approvals.ts';
@@ -12,7 +14,6 @@ import { authenticationOptions, finishRegistration, registrationOptions, verifyP
 import { MERCHANT_PATHS, merchantRequest } from './merchant.ts';
 import { bankResource, createProvider } from './provider.ts';
 import { getOpening, hasPhone, phoneUser, putChallenge, putOpening, registerPhone, takeChallenge } from './store.ts';
-import logoSvg from '../../dist/logo.svg.txt';
 import webauthnJs from '../../dist/webauthn.js.txt';
 
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
@@ -141,7 +142,7 @@ async function phone(host: string, path: string, req: IncomingMessage, res: Serv
     const body = await readJson(req);
     const c = await take('phone', body?.challenge);
     const userId = await verifyPasskey(host, c.challenge, body.response);
-    if (!(await accountOf(userId))) throw new HttpError(403, '口座がまだありません。先に、Claude からゲッコー銀行に接続して口座を開設してください。');
+    if (!(await accountOf(userId))) throw new HttpError(403, `口座がまだありません。先に、Claude から${brand().name}に接続して口座を開設してください。`);
     const ticket = randomUUID();
     await putChallenge(`phone-identify#${ticket}`, { challenge: ticket, userId });
     json(res, { ticket, replaces: await hasPhone(userId) });
@@ -174,7 +175,7 @@ async function route(provider: Provider, host: string, req: IncomingMessage, res
   }
 
   if (get && path === '/assets/logo.svg') {
-    return void res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=3600' }).end(logoSvg);
+    return void res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=3600' }).end(logoSvg());
   }
 
   // 接続の案内（RFC 9728）。authorization_servers は発行者と一致させる
@@ -227,11 +228,14 @@ async function route(provider: Provider, host: string, req: IncomingMessage, res
   await provider.callback()(req, res);
 }
 
-let bridge: Promise<(e: UrlEvent) => Promise<UrlResult>> | undefined;
+/** 公開した環境では 1 つだけ。手元で 2 つの銀行を立てるときは、銀行ごとに作る */
+const bridges = new Map<string, Promise<(e: UrlEvent) => Promise<UrlResult>>>();
 export const handler = async (event: UrlEvent): Promise<UrlResult> => {
   const host = env('PUBLIC_HOST');
-  bridge ??= createProvider(`https://${host}`).then((provider) =>
-    nodeBridge(host, (req, res) => {
+  // ローカルポートを通ると呼び出し元の設定が切れるので、ここで控えておく
+  const { id } = brand(), own = settings.getStore() ?? {};
+  const bridge = bridges.get(id) ?? createProvider(`https://${host}`).then((provider) =>
+    nodeBridge(host, (req, res) => settings.run(own, () => {
       route(provider, host, req, res).catch((e) => {
         if (e instanceof NameTakenError) e = new HttpError(409, e.message);
         const status = e instanceof HttpError ? e.status : 400;
@@ -240,7 +244,8 @@ export const handler = async (event: UrlEvent): Promise<UrlResult> => {
         if (res.headersSent) return void res.end();
         return req.method === 'GET' ? html(res, messagePage(status === 409 ? 'この手続きは進められません' : '確認できませんでした', text), status) : json(res, { error: text }, status);
       });
-    }));
-  bridge.catch(() => { bridge = undefined; });
+    })));
+  bridges.set(id, bridge);
+  bridge.catch(() => { bridges.delete(id); });
   return (await bridge)(event);
 };

@@ -58,17 +58,17 @@ export function resumeView(r: Resume, shops: string[], remaining: number, now: n
 export const paymentView = (x: PayCheck, remaining: number, now: number): ApproveView => ({
   id: x.id, title: '支払いの承認', heading: 'この支払いを承認しますか', prefix: '', amount: x.amount,
   facts: [{ label: '支払い先', name: x.shopName }, { label: 'AI 用カード', name: x.cardName }],
-  rows: [['カードの残り', yen(remaining)], ['注文番号', x.orderId]],
-  note: '承認すると、すぐに支払います。何を買うかは銀行では分からないので、会話かお店で確かめてください。',
-  minutes: minutesTo(x.expiresAt, now), done: '支払いました', after: '会話の中の画面も「支払いました」に変わります。',
+  rows: [['カードの残り', yen(remaining)]],
+  note: '承認すると、このお店とこの金額に 1 回だけ使えるカード番号を、Claude に渡せるようになります。何を買うかは銀行では分からないので、会話かお店で確かめてください。',
+  minutes: minutesTo(x.expiresAt, now), done: '支払いを承認しました', after: '会話に戻って、承認したことを Claude に伝えると、支払いに進みます。',
 });
 
 /** 承認待ちでない手続きのページを開いたときの知らせ */
 export function closedText(kind: ApprovalKind, status: Exclude<ApprovalStatus, 'PENDING'>): string {
-  const [name, still] = { transfer: ['振込', 'お金は動いていません。'], card: ['カードの発行', 'お金は動いていません。'], resume: ['停止の解除', 'カードは停止したままです。'], payment: ['支払い', 'お金は動いていません。'] }[kind] as [string, string];
+  const [name, still] = { transfer: ['振込', 'お金は動いていません。'], card: ['カードの発行', 'お金は動いていません。'], resume: ['停止の解除', 'カードは停止したままです。'], payment: ['支払いの承認', 'お金は動いていません。'] }[kind] as [string, string];
   return {
     DONE: `この${name}は、もう済んでいます。`, CANCELLED: `この${name}は取り消されています。${still}`, EXPIRED: `承認の期限が切れました。${still}Claude の会話からやり直してください。`,
     SUPERSEDED: `新しい手続きを用意したため、この${name}は承認できません。Claude の会話で、新しいほうの画面から進んでください。`,
-    FAILED: { transfer: '残高が足りないなどの理由で、振り込めませんでした。', card: '残高が足りない、同じお店のカードがほかにあるなどの理由で、発行できませんでした。', payment: 'カードの停止や残り不足などの理由で、支払えませんでした。', resume: 'カードが解約されたなどの理由で、解除できませんでした。' }[kind] + (kind === 'resume' ? '' : still),
+    FAILED: { transfer: '残高が足りないなどの理由で、振り込めませんでした。', card: '残高が足りない、同じお店のカードがほかにあるなどの理由で、発行できませんでした。', payment: 'カードの停止や残り不足などの理由で、承認できませんでした。', resume: 'カードが解約されたなどの理由で、解除できませんでした。' }[kind] + (kind === 'resume' ? '' : still),
   }[status];
 }

@@ -1,28 +1,33 @@
-/** AI 用カードの試験。本物のお店のコードと、銀行の受け口を、手元の HTTP でつないで動かす */
+/** AI 用カードの試験。本物のお店、決済会社、2 つの銀行の受け口を、手元の HTTP でつないで動かす */
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { CreateTableCommand } from '@aws-sdk/client-dynamodb';
 import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { SignJWT, generateKeyPair, importJWK } from 'jose';
+import { SignJWT, decodeJwt, generateKeyPair, importJWK } from 'jose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addDays, customer, todayJst } from '@gekko/core';
 import { handler as shopHandler } from '../../../shop/src/index.ts';
 import { sign } from '../../../shop/src/keys.ts';
-import { createOrder, getOrder, returnOrder } from '../../../shop/src/orders.ts';
+import { createOrder, getOrder, payOrder as payAtShop, returnOrder } from '../../../shop/src/orders.ts';
+import { handler as networkHandler } from '../../../network/src/index.ts';
+import { NETWORK, keyring, type Paper } from '../../../network/src/papers.ts';
 import { merchantRequest } from '../auth/merchant.ts';
 import { activityOf } from './activity.ts';
 import { getApproval, latestApproval } from './approvals.ts';
 import { balanceOf, linesOf, openAccount, post as record, type Account } from './bank.ts';
 import { cancelPlan, closeCard, executePlan, executeResume, getPlan, getResume, openCardsOf, planChallenge, preparePlan, prepareResume, readCard, remainingOf, resumeChallenge, stopCard, type Card, type Want } from './cards.ts';
-import { db } from './db.ts';
-import { cancelCheck, checkChallenge, executeCheck, getCheck, payOrder, usesOf } from './payments.ts';
-import { audit, createTestTable } from './testing.ts';
+import { db, settings } from './db.ts';
+import { cancelCheck, checkChallenge, executeCheck, getCheck, issueNumber, paymentState, pointsOf, usesOf } from './payments.ts';
+import { audit, createTestTable, newTable } from './testing.ts';
 import { challengeOf, executeTransfer, getTransfer, prepareTransfer } from './transfers.ts';
 
 const servers: Server[] = [];
 /** 途中で切れる場面を作るために、試験ごとに差し替える */
-let hook: { bank?: (path: string) => 'drop-after' | 'fail' | undefined; seen: { path: string; body: string }[] } = { seen: [] };
+type Seen = { path: string; body: string; answer?: unknown };
+let hook: { bank?: (path: string) => 'drop-after' | 'fail' | undefined; seen: Seen[] } = { seen: [] };
+/** もう 1 つの銀行。口座とカードは別で、コードは同じ */
+const umineko: Record<string, string> = { BANK_ID: 'umineko' };
+const inUmineko = <X>(f: () => X) => settings.run(umineko, f);
 const bodyOf = async (q: IncomingMessage) => { const c: Buffer[] = []; for await (const x of q) c.push(x as Buffer); return Buffer.concat(c).toString(); };
 const listen = async (f: Parameters<typeof createServer>[1]) => {
   const s = createServer(f); servers.push(s);
@@ -32,27 +37,27 @@ const listen = async (f: Parameters<typeof createServer>[1]) => {
 
 beforeAll(async () => {
   await createTestTable();
-  process.env.SHOP_TABLE = `${process.env.BANK_TABLE}-shop`;
-  await db.send(new CreateTableCommand({
-    TableName: process.env.SHOP_TABLE, BillingMode: 'PAY_PER_REQUEST',
-    AttributeDefinitions: [{ AttributeName: 'pk', AttributeType: 'S' }, { AttributeName: 'sk', AttributeType: 'S' }],
-    KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }, { AttributeName: 'sk', KeyType: 'RANGE' }],
-  }));
-  process.env.MERCHANT_ORIGIN = await listen(async (q, r) => {
+  [process.env.SHOP_TABLE, process.env.NETWORK_TABLE, umineko.BANK_TABLE] = [await newTable('shop'), await newTable('network'), await newTable('umineko')];
+  const lambda = (f: typeof shopHandler) => listen(async (q, r) => {
     const body = await bodyOf(q);
-    hook.seen.push({ path: q.url!, body });
-    const x = await shopHandler({ rawPath: q.url!, rawQueryString: '', headers: q.headers as Record<string, string>, body: body || undefined, isBase64Encoded: false, requestContext: { domainName: 'shop.test', http: { method: q.method! } } });
+    const x = await f({ rawPath: q.url!, rawQueryString: '', headers: q.headers as Record<string, string>, body: body || undefined, isBase64Encoded: false, requestContext: { domainName: 'x.test', http: { method: q.method! } } });
     r.writeHead(x.statusCode, x.headers).end(x.body);
   });
-  process.env.ISSUER = process.env.BANK_ORIGIN = await listen(async (q, r) => {
-    const body = await bodyOf(q), what = hook.bank?.(q.url!);
-    hook.seen.push({ path: q.url!, body });
+  process.env.MERCHANT_ORIGIN = await lambda(shopHandler);
+  process.env.NETWORK_ORIGIN = await lambda(networkHandler);
+  const bank = (run: <X>(f: () => X) => X) => listen(async (q, r) => {
+    const body = await bodyOf(q), what = hook.bank?.(q.url!), seen: Seen = { path: q.url!, body };
+    hook.seen.push(seen);
     if (what === 'fail') return void r.writeHead(503).end();
-    const x = await merchantRequest(q.url!, body);
-    // 記録は済んだが、返事がお店に届かなかった場面
+    const x = await run(() => merchantRequest(q.url!, body));
+    seen.answer = x.body;
+    // 記録は済んだが、返事が届かなかった場面
     if (what === 'drop-after') return void q.socket.destroy();
     r.writeHead(x.status, { 'content-type': 'application/json' }).end(JSON.stringify(x.body));
   });
+  process.env.ISSUER = await bank((f) => f());
+  umineko.ISSUER = await bank(inUmineko);
+  process.env.BANK_ORIGINS = JSON.stringify({ 990001: process.env.ISSUER, 990002: umineko.ISSUER });
 });
 beforeEach(() => { hook = { seen: [] }; });
 afterAll(() => servers.forEach((s) => s.close()));
@@ -82,6 +87,18 @@ const patch = (pk: string, field: string, value: unknown, table = process.env.BA
 const latest = (userId: string, kind: string, id: string) => db.send(new UpdateCommand({ TableName: process.env.BANK_TABLE, Key: { pk: `USER#${userId}`, sk: 'LATEST_APPROVAL' }, UpdateExpression: 'SET approvalId = :i, kind = :k', ExpressionAttributeValues: { ':i': id, ':k': kind } }));
 const left = (c: Card) => balanceOf(c.pocketId);
 const post = async (path: string, jws: string) => { const r = await merchantRequest(path, jws); return 'approved' in r.body ? r.body.approved : r.status; };
+const network = keyring(() => process.env.NETWORK_TABLE!, [NETWORK]);
+/** 決済会社の署名で、銀行に直接送る */
+const toBank = async (paper: Paper, id: string, claims: Record<string, unknown>, to = process.env.ISSUER!) => post(`/card/${paper}`, await network.sign(NETWORK, to, paper, id, claims));
+/** Claude の代わりに、銀行で番号をもらい、お店に渡して払う */
+async function payOrder(userId: string, orderId: string) {
+  const o = (await getOrder(orderId))!, r = await issueNumber(userId, o.shop, o.amount);
+  if (r.result !== 'ISSUED') return r;
+  const done = await payAtShop(orderId, r.number);
+  return { ...r, result: done.result, cardNumber: r.number, number: done.order.number, already: done.already, reason: done.result === 'DECLINED' ? 'お店で断られた' : undefined, remaining: await remainingOf((await readCard(r.cardId!))!) };
+}
+const issue = async (userId: string, orderId: string) => { const o = (await getOrder(orderId))!, r = await issueNumber(userId, o.shop, o.amount); if (r.result !== 'ISSUED') throw new Error(r.result); return r; };
+const pk = (cardNumber: string) => `PAY#${createHash('sha256').update(cardNumber).digest('hex')}`;
 
 describe('AI 用カードの発行、停止、解約', () => {
   it('用意だけではお金は動かない。1 回の承認で全部を発行し、合計の額が普通預金から移る。何度実行しても 1 回だけ', async () => {
@@ -225,58 +242,119 @@ describe('AI 用カードの発行、停止、解約', () => {
 });
 
 describe('条件の中の支払い', () => {
-  it('注文 ID だけで払え、カードの残りだけが減る。普通預金は動かず、お店の注文も支払い済みになる', async () => {
+  it('番号を出しただけではお金は動かず、お店で使うとカードの残りだけが減る。普通預金は動かない', async () => {
     const { a, before, card } = await issued();
-    const o = await order(['hidamari-detergent'], ['hidamari-soap', 2]);
-    const r = await payOrder(a.userId, o.id);
-    // 銀行のお知らせと、お店の記録に、同じ取引番号が残る
-    expect([r.orderId, 'number' in r && r.number]).toEqual([o.id, (await getOrder(o.id))!.number]);
-    expect((await getOrder(o.id))!.number).toMatch(/^([2-9A-HJ-NP-Z]{4}-){2}[2-9A-HJ-NP-Z]{4}$/);
-    expect(r).toMatchObject({ result: 'PAID', shop: 'ひだまり日用品店', amount: 1276, remaining: 3724, already: false });
-    expect([await balanceOf(a.accountId), await left(card), (await getOrder(o.id))!.status]).toEqual([before - 5000, 3724, 'PAID']);
+    const o = await order(['hidamari-detergent'], ['hidamari-soap', 2]), r = await issue(a.userId, o.id);
+    expect(r).toMatchObject({ shop: 'ひだまり日用品店', amount: 1276, remaining: 5000, number: expect.stringMatching(/^990001\d{10}$/) });
+    expect([await left(card), (await paymentState(r.id))!.result, (await getOrder(o.id))!.status]).toEqual([5000, 'ISSUED', 'UNPAID']);
+    // 区切りが入っていても読める
+    expect(await payAtShop(o.id, r.number.replace(/(.{4})(?=.)/g, '$1 '))).toMatchObject({ result: 'PAID', already: false });
+    const paid = (await getOrder(o.id))!;
+    // 銀行のお知らせと、お店の記録に、同じ取引番号が残る。お店には、番号の全桁を残さない
+    expect(paid).toMatchObject({ status: 'PAID', issuer: '990001', number: expect.stringMatching(/^([2-9A-HJ-NP-Z]{4}-){2}[2-9A-HJ-NP-Z]{4}$/) });
+    expect(JSON.stringify(paid)).not.toContain(r.number);
+    expect(await paymentState(r.id)).toMatchObject({ result: 'PAID', number: paid.number, orderId: o.id, remaining: 3724 });
+    expect([await balanceOf(a.accountId), await left(card)]).toEqual([before - 5000, 3724]);
     expect(await usesOf(card)).toMatchObject([{ description: 'ひだまり日用品店', category: '日用品', amount: -1276, balance: 3724 }]);
-    // お店には、利用者や口座のことを何も渡さない
-    const toShop = hook.seen.filter((x) => x.path.startsWith('/orders/')).map((x) => x.body).join('');
-    for (const secret of [a.number, a.userId, a.person.name, card.id]) expect(toShop).not.toContain(secret);
+    // お店への返事は、認めたかと取引番号だけ。利用者や口座のことは何も渡さない
+    expect(hook.seen.map((x) => x.answer)).toEqual([{ approved: true, number: paid.number }]);
+    expect(Object.keys(decodeJwt(hook.seen[0]!.body)).sort()).toEqual(['amount', 'aud', 'exp', 'iat', 'iss', 'merchant', 'payment', 'sub']);
     await audit();
   });
-  it('同じ注文を続けて、または同時に払っても、引き落とすのは 1 回だけ', async () => {
+  it('同じ番号でも、別々の番号でも、同時に払って引き落とすのは 1 回だけ', async () => {
     const { a, card } = await issued();
-    const o = await order(['hidamari-tissue']);
-    const rs = await Promise.all(Array.from({ length: 6 }, () => payOrder(a.userId, o.id)));
-    expect(rs.every((r) => r.result === 'PAID')).toBe(true);
-    expect(new Set(rs.map((r) => 'number' in r && r.number))).toEqual(new Set([(await getOrder(o.id))!.number]));
+    const o = await order(['hidamari-tissue']), one = await issue(a.userId, o.id);
+    expect((await Promise.all(Array.from({ length: 6 }, () => payAtShop(o.id, one.number)))).every((r) => r.result === 'PAID')).toBe(true);
     expect(await payOrder(a.userId, o.id)).toMatchObject({ result: 'PAID', already: true });
     expect(await left(card)).toBe(5000 - 398);
+    const next = await order(['hidamari-tissue']), many = await Promise.all(Array.from({ length: 6 }, () => issue(a.userId, next.id)));
+    await Promise.all(many.map((x) => payAtShop(next.id, x.number)));
+    expect(await payAtShop(next.id, many[0]!.number)).toMatchObject({ result: 'PAID' });
+    expect(await left(card)).toBe(5000 - 398 * 2);
     await audit();
   });
-  it('引き落とした後でお店への返事が切れても、もう一度呼べば、2 重に払わずに注文が完了する', async () => {
-    const { a, card } = await issued();
-    const o = await order(['hidamari-tissue']);
-    hook.bank = () => 'drop-after';
-    const cut = await payOrder(a.userId, o.id);
-    expect(cut).toMatchObject({ result: 'UNCONFIRMED', remaining: 4602, number: expect.any(String) });
-    expect((await getOrder(o.id))!.status).toBe('UNPAID');
-    // カードを止めた後や、注文の期限が過ぎた後でも、済んだ引き落としの続きは終えられる
-    await stopCard(a.userId, card.id);
-    await patch(`ORDER#${o.id}`, 'payBy', 1, process.env.SHOP_TABLE);
-    hook.bank = undefined;
-    const number = 'number' in cut && cut.number;
-    expect(await payOrder(a.userId, o.id)).toMatchObject({ result: 'PAID', already: true, remaining: 4602, number });
-    expect((await getOrder(o.id))!.number).toBe(number);
-    expect([(await getOrder(o.id))!.status, await left(card)]).toEqual(['PAID', 4602]);
+  it('引き落とした後で返事が切れても、同じ番号でも新しい番号でも、2 重に払わずに注文が完了する', async () => {
+    for (const again of ['same', 'new'] as const) {
+      const { a, card } = await issued();
+      const o = await order(['hidamari-tissue']);
+      hook.bank = () => 'drop-after';
+      const cut = await payOrder(a.userId, o.id) as { result: string; cardNumber: string };
+      expect([cut.result, await left(card), (await getOrder(o.id))!.status]).toEqual(['UNKNOWN', 4602, 'UNPAID']);
+      const fresh = await issue(a.userId, o.id);
+      // カードを止めた後や、注文の期限が過ぎた後でも、済んだ引き落としの続きは終えられる
+      await stopCard(a.userId, card.id);
+      await patch(`ORDER#${o.id}`, 'payBy', 1, process.env.SHOP_TABLE);
+      hook.bank = undefined;
+      expect(await payAtShop(o.id, again === 'same' ? cut.cardNumber : fresh.number)).toMatchObject({ result: 'PAID' });
+      expect(await left(card)).toBe(4602);
+      expect((await getOrder(o.id))!.number).toBe((await paymentState(pk(cut.cardNumber).slice(4)))!.number);
+    }
+    await audit();
   });
-  it('銀行に請求が届かなかったときは、お金は動かず、その支払いトークンは後から使えない', async () => {
+  it('請求が届かなかったら、お金は動かない。別の番号で払うと、前の番号は取り消されて、後から届いても使えない', async () => {
     const { a, card } = await issued();
     const o = await order(['hidamari-tissue']);
     hook.bank = () => 'fail';
-    expect(await payOrder(a.userId, o.id)).toMatchObject({ result: 'DECLINED', remaining: 5000, reason: expect.stringContaining('途中で止まりました') });
-    const late = hook.seen.filter((x) => x.path === '/card/authorize').at(-1)!.body;
-    expect(await post('/card/authorize', late)).toBe(false);
-    expect(await left(card)).toBe(5000);
+    const cut = await payOrder(a.userId, o.id) as { result: string; cardNumber: string };
+    expect([cut.result, await left(card)]).toEqual(['UNKNOWN', 5000]);
+    const late = hook.seen.at(-1)!.body;
+    // 前の番号を取り消せるまでは、別の番号でも請求しない
+    const fresh = await issue(a.userId, o.id), asked = hook.seen.length;
+    expect((await payAtShop(o.id, fresh.number)).result).toBe('UNKNOWN');
+    expect(hook.seen.slice(asked).map((x) => x.path)).toEqual(['/card/void']);
     hook.bank = undefined;
-    expect((await payOrder(a.userId, o.id)).result).toBe('PAID');
+    expect((await payAtShop(o.id, fresh.number)).result).toBe('PAID');
+    expect([await post('/card/charge', late), (await paymentState(pk(cut.cardNumber).slice(4)))!.result, await left(card)]).toEqual([true, 'VOID', 4602]); // 注文は支払い済みと答えるだけ
+    await audit();
   });
+});
+
+describe('2 つの銀行', () => {
+  const both = async () => {
+    const x = await issued(), y = await inUmineko(() => issued());
+    return { x, y, leftY: () => inUmineko(() => left(y.card)), pointsY: () => inUmineko(() => pointsOf(y.a.userId)) };
+  };
+  it('番号の先頭で銀行が決まり、もう一方の口座は動かない。返金は、払った銀行に戻る', async () => {
+    const { x, y, leftY, pointsY } = await both();
+    const o = await order(['hidamari-detergent']);
+    expect(await inUmineko(() => payOrder(y.a.userId, o.id))).toMatchObject({ result: 'PAID', cardNumber: expect.stringMatching(/^990002/), remaining: 4220 });
+    expect([await left(x.card), await leftY(), await pointsY()]).toEqual([5000, 4220, 39]);
+    // もう一方の銀行の番号でもう一度払っても、引き落とさない
+    expect(await payOrder(x.a.userId, o.id)).toMatchObject({ result: 'PAID', already: true, remaining: 5000 });
+    expect((await returnOrder(o.id)).status).toBe('REFUNDED');
+    expect([await left(x.card), await leftY(), await pointsY()]).toEqual([5000, 5000, 0]);
+    // ポイントの付かないお店と、制度のない銀行
+    const [jam] = await inUmineko(() => issueTo(y.a.userId, { shops: ['asatsuyu'] }));
+    expect((await inUmineko(async () => payOrder(y.a.userId, (await order(['asatsuyu-jam'])).id))).result).toBe('PAID');
+    await payOrder(x.a.userId, (await order(['hidamari-detergent'])).id);
+    expect([!!jam, await pointsY(), await pointsOf(x.a.userId)]).toEqual([true, 0, 0]);
+    await audit(); await inUmineko(audit);
+  });
+  it('片方の銀行で切れた後に、もう一方の銀行で払い直しても、引き落としは合わせて 1 回だけ', async () => {
+    for (const what of ['drop-after', 'fail'] as const) {
+      const { x, y, leftY } = await both();
+      const o = await order(['hidamari-tissue']);
+      hook.bank = () => what;
+      expect((await payOrder(x.a.userId, o.id)).result).toBe('UNKNOWN');
+      hook.bank = undefined;
+      expect(await inUmineko(() => payOrder(y.a.userId, o.id))).toMatchObject({ result: 'PAID', already: what === 'drop-after' });
+      expect([await left(x.card), await leftY()]).toEqual(what === 'drop-after' ? [4602, 5000] : [5000, 4602]);
+      expect((await getOrder(o.id))!.issuer).toBe(what === 'drop-after' ? '990001' : '990002');
+      expect((await returnOrder(o.id)).status).toBe('REFUNDED');
+      expect([await left(x.card), await leftY()]).toEqual([5000, 5000]);
+    }
+  });
+  it('一部ずつ返金しても、残るポイントは、残った額の分だけになる', async () => {
+    const { y, pointsY } = await both();
+    const o = await order(['hidamari-detergent']);
+    await inUmineko(() => payOrder(y.a.userId, o.id));
+    const { number } = (await getOrder(o.id))!;
+    for (const [i, kept] of [[1, 24], [2, 9]] as const) {
+      expect(await post2('refund', o.id, { number, amount: 300, refundId: `refund-part-xxxxxxxxxxxx${i}` })).toBe(true);
+      expect(await pointsY()).toBe(kept);
+    }
+  });
+  const post2 = async (paper: Paper, id: string, claims: Record<string, unknown>) => inUmineko(async () => toBank(paper, id, { merchant: 'hidamari', ...claims }, umineko.ISSUER));
 });
 
 describe('範囲を破る試み。すべて断り、残高が変わらない', () => {
@@ -350,67 +428,71 @@ describe('範囲を破る試み。すべて断り、残高が変わらない', (
     }
     await audit();
   });
-  it('他人のカードでは払えず、他人が払った注文を自分のものにもできない', async () => {
+  it('他人のカードでは番号をもらえず、他人が払った注文に、もう一度払うこともない', async () => {
     const { a, card } = await issued();
     const b = await person();
     const o = await order(['hidamari-tissue']);
     expect(await payOrder(b.userId, o.id)).toMatchObject({ result: 'DECLINED', reason: expect.stringContaining('カードがありません') });
     expect((await payOrder(a.userId, o.id)).result).toBe('PAID');
-    expect(await payOrder(b.userId, o.id)).toMatchObject({ result: 'DECLINED', reason: expect.stringContaining('すでに支払われています') });
-    expect(await left(card)).toBe(4602);
+    const [own] = await issueTo(b.userId, {});
+    expect(await payOrder(b.userId, o.id)).toMatchObject({ result: 'PAID', already: true });
+    expect([await left(card), await left(own!)]).toEqual([4602, 5000]);
   });
-  it('お店にない注文 ID と、形の違う ID は、問い合わせ先を変えられずに断る', async () => {
-    const { a } = await issued();
-    await expect(payOrder(a.userId, `order-${'x'.repeat(24)}`)).rejects.toThrow('お店にありません');
-    for (const bad of ['../../card/authorize-xxxxxx', 'https://evil.example/orders/1', 'short', `${'x'.repeat(24)}?a=1`]) await expect(payOrder(a.userId, bad)).rejects.toThrow('形が正しくありません');
+  it('ない注文、形の違う番号、どの銀行のものでもない番号、出していない番号では払えない', async () => {
+    const o = await order(['hidamari-tissue']);
+    await expect(payAtShop(`order-${'x'.repeat(24)}`, '9900010000000000')).rejects.toThrow('見つかりません');
+    for (const bad of ['123', 'abcd', '99000100000000001']) await expect(payAtShop(o.id, bad)).rejects.toThrow('16 桁');
+    for (const none of ['1234567890123456', '9900010000000000', '9900020000000000']) expect((await payAtShop(o.id, none)).result).toBe('DECLINED');
+    expect((await getOrder(o.id))).toMatchObject({ status: 'UNPAID' });
+    await expect(issueNumber('x', 'unknown', 1)).rejects.toThrow('登録されていない');
   });
-  it('支払いトークンは、発行した注文、金額、お店にしか使えない。署名のない請求と別の鍵の請求も断る', async () => {
+  it('番号は、決めたお店、金額、時間、1 回にしか使えない。決済会社とお店の署名も確かめる', async () => {
     const { a, card } = await issued({ shops: ['hidamari', 'asatsuyu'] });
-    const [o, other] = [await order(['hidamari-tissue']), await order(['hidamari-soap'])];
-    // 支払いトークンを、お店に届く直前で横取りし、銀行には届かせない
-    hook.bank = () => 'fail';
-    await payOrder(a.userId, o.id);
-    hook.bank = undefined;
-    const payment = JSON.parse(hook.seen.find((x) => x.path.endsWith('/pay'))!.body).payment as string;
-    const Key = { pk: `PAY#${createHash('sha256').update(payment).digest('hex')}`, sk: 'META' };
-    const { Item } = await db.send(new GetCommand({ TableName: process.env.BANK_TABLE, Key }));
-    expect(Item).toMatchObject({ orderId: o.id, status: 'REVOKED' });
+    const [o, other] = [await order(['hidamari-tissue']), await order(['hidamari-tissue'])], { number: payment } = await issue(a.userId, o.id);
+    const { Item } = await db.send(new GetCommand({ TableName: process.env.BANK_TABLE, Key: { pk: pk(payment), sk: 'META' } }));
+    expect(Item).toMatchObject({ status: 'ISSUED', amount: 398 });
     expect(JSON.stringify(Item)).not.toContain(payment); // 番号そのものは保存しない
-    await patch(Key.pk, 'status', 'ISSUED');
-    const ask = async (shop: string, id: string, claims: Record<string, unknown>, paper: 'charge' | 'order' | 'refund' = 'charge') => post('/card/authorize', await sign(shop, paper, id, claims));
+    // お店から決済会社へ
+    const viaNetwork = async (jws: string, path = '/charge') => { const r = await fetch(process.env.NETWORK_ORIGIN + path, { method: 'POST', body: jws }); return r.ok ? ((await r.json()) as { approved: boolean }).approved : r.status; };
+    const ask = async (shop: string, id: string, claims: Record<string, unknown>, paper: Paper = 'charge') => viaNetwork(await sign(shop, paper, id, claims));
     expect(await ask('hidamari', o.id, { amount: 1, payment })).toBe(false);
     expect(await ask('hidamari', o.id, { amount: 2000, payment })).toBe(false);
-    expect(await ask('hidamari', other.id, { amount: 398, payment })).toBe(false);
     expect(await ask('asatsuyu', o.id, { amount: 398, payment })).toBe(false);
-    expect(await ask('hidamari', o.id, { amount: 398, payment: 'guess' })).toBe(false);
     expect(await ask('hidamari', o.id, { amount: 398 })).toBe(false);
-    expect(await ask('hidamari', o.id, { amount: 398, payment }, 'order')).toBe(401); // 注文の署名を請求に使い回す
-    expect(await post('/card/authorize', JSON.stringify({ amount: 398, payment }))).toBe(401);
-    const forge = async (key: CryptoKey, kid: string, iss = 'hidamari', aud = process.env.ISSUER!, age = 0) => post('/card/authorize', await new SignJWT({ amount: 398, payment })
-      .setProtectedHeader({ alg: 'ES256', typ: 'gekko-charge+jwt', kid }).setIssuer(iss).setAudience(aud).setSubject(o.id).setIssuedAt(Math.floor(Date.now() / 1000) - age).setExpirationTime('1m').sign(key));
-    expect(await forge((await generateKeyPair('ES256')).privateKey, 'hidamari')).toBe(401);
-    const keyOf = async (shop: string) => importJWK(JSON.parse((await db.send(new GetCommand({ TableName: process.env.SHOP_TABLE, Key: { pk: `KEY#${shop}`, sk: 'v1' } }))).Item!.jwk), 'ES256') as Promise<CryptoKey>;
-    expect(await forge(await keyOf('asatsuyu'), 'asatsuyu')).toBe(401); // ほかの店を名乗る
-    expect(await forge(await keyOf('hidamari'), 'hidamari', 'hidamari', 'https://other.example')).toBe(401);
-    expect(await forge(await keyOf('hidamari'), 'hidamari', 'hidamari', process.env.ISSUER!, 600)).toBe(401);
+    expect(await ask('hidamari', o.id, { amount: 398, payment }, 'refund')).toBe(401); // 返金の署名を請求に使い回す
+    expect(await viaNetwork(JSON.stringify({ amount: 398, payment }))).toBe(401);
+    const forge = async (send: (jws: string) => Promise<unknown>, key: CryptoKey, kid: string, iss: string, aud: string, age = 0) => send(await new SignJWT({ merchant: 'hidamari', amount: 398, payment })
+      .setProtectedHeader({ alg: 'ES256', typ: 'card-charge+jwt', kid }).setIssuer(iss).setAudience(aud).setSubject(o.id).setIssuedAt(Math.floor(Date.now() / 1000) - age).setExpirationTime('1m').sign(key));
+    const keyOf = async (table: string, id: string) => importJWK(JSON.parse((await db.send(new GetCommand({ TableName: table, Key: { pk: `KEY#${id}`, sk: 'v1' } }))).Item!.jwk), 'ES256') as Promise<CryptoKey>;
+    const strange = (await generateKeyPair('ES256')).privateKey, shopKey = await keyOf(process.env.SHOP_TABLE!, 'hidamari'), net = process.env.NETWORK_ORIGIN!, bank = process.env.ISSUER!;
+    expect(await forge(viaNetwork, strange, 'hidamari', 'hidamari', net)).toBe(401);
+    expect(await forge(viaNetwork, await keyOf(process.env.SHOP_TABLE!, 'asatsuyu'), 'asatsuyu', 'hidamari', net)).toBe(401); // ほかの店を名乗る
+    expect(await forge(viaNetwork, shopKey, 'hidamari', 'hidamari', 'https://other.example')).toBe(401);
+    expect(await forge(viaNetwork, shopKey, 'hidamari', 'hidamari', net, 600)).toBe(401);
+    // 決済会社を通さずに、銀行へ直接
+    const direct = (jws: string) => post('/card/charge', jws);
+    await toBank('charge', 'x', {}); // 決済会社の鍵を作っておく
+    for (const [key, id, aud] of [[strange, NETWORK, bank], [shopKey, 'hidamari', bank], [await keyOf(process.env.NETWORK_TABLE!, NETWORK), NETWORK, umineko.ISSUER!]] as const) expect(await forge(direct, key, id, id, aud)).toBe(401);
+    expect(await toBank('charge', o.id, { merchant: 'nowhere', amount: 398, payment })).toBe(401);
+    // 期限切れ、止めたカード
+    await patch(pk(payment), 'expiresAt', 1);
+    expect(await ask('hidamari', o.id, { amount: 398, payment })).toBe(false);
+    await patch(pk(payment), 'expiresAt', 9_999_999_999);
+    await stopCard(a.userId, card.id);
+    expect(await ask('hidamari', o.id, { amount: 398, payment })).toBe(false);
+    await executeResume(await prepareResume(a.userId, card.id));
     expect(await left(card)).toBe(5000);
-    // 正しい請求なら通る。同じ番号の 2 回目は、引き落とさずに「済み」と答える
+    // 正しい請求なら通る。同じ注文の 2 回目は、引き落とさずに「済み」と答え、別の注文には使えない
     expect(await ask('hidamari', o.id, { amount: 398, payment })).toBe(true);
     expect(await ask('hidamari', o.id, { amount: 398, payment })).toBe(true);
+    expect(await ask('hidamari', other.id, { amount: 398, payment })).toBe(false);
     expect(await left(card)).toBe(4602);
   });
-  it('注文の後で金額を書き換えると、銀行が読んだ金額と合わず、払えない', async () => {
+  it('番号をもらった後でお店が金額を変えると、番号の金額と合わず、払えない', async () => {
     const { a, card } = await issued();
-    const o = await order(['hidamari-tissue']);
-    const real = process.env.MERCHANT_ORIGIN!;
-    // 銀行が注文を読んだ後、請求の前に、お店の側で金額が変わる
-    process.env.MERCHANT_ORIGIN = await listen(async (q, r) => {
-      const body = await bodyOf(q);
-      if (q.url!.endsWith('/pay')) await patch(`ORDER#${o.id}`, 'amount', 1900, process.env.SHOP_TABLE);
-      const x = await fetch(real + q.url, { method: q.method, body: body || undefined, headers: { 'content-type': 'application/json' } });
-      r.writeHead(x.status, { 'content-type': 'application/json' }).end(await x.text());
-    });
-    try { expect((await payOrder(a.userId, o.id)).result).toBe('DECLINED'); } finally { process.env.MERCHANT_ORIGIN = real; }
+    const o = await order(['hidamari-tissue']), r = await issue(a.userId, o.id);
+    await patch(`ORDER#${o.id}`, 'amount', 1900, process.env.SHOP_TABLE);
+    expect((await payAtShop(o.id, r.number)).result).toBe('DECLINED');
     expect([await left(card), (await getOrder(o.id))!.status]).toEqual([5000, 'UNPAID']);
   });
 });
@@ -420,24 +502,28 @@ describe('決めた額を超える支払いの承認', () => {
     const x = await issued({ approveOver: 500, ...over });
     const o = await order(['hidamari-detergent']), r = await payOrder(x.a.userId, o.id);
     if (r.result !== 'NEEDS_APPROVAL') throw new Error(r.result);
-    return { ...x, o, r, check: (await getCheck(r.approvalId))!.check };
+    return { ...x, o, r, check: (await getCheck(r.id))!.check };
   };
   const unpaid = async (card: Card, orderId: string) => expect([await left(card), (await getOrder(orderId))!.status]).toEqual([5000, 'UNPAID']);
-  it('額以下はそのまま払い、超えると承認を待つ。承認すると、そのまま支払いまで進む。同時に何度承認しても 1 回だけ', async () => {
+  it('額以下はすぐに番号を出し、超えると承認を待つ。承認すると番号が出て、1 回だけ払える', async () => {
     const { a, card, o, r, check } = await waiting();
     expect(r).toMatchObject({ amount: 780, approveOver: 500, remaining: 5000 });
-    await unpaid(card, o.id);
-    // 同じ注文なら、承認待ちを作り直さない
+    expect(JSON.stringify(r)).not.toMatch(/990001/);
+    // 同じ店と金額なら、承認待ちを作り直さない
     expect(await payOrder(a.userId, o.id)).toEqual(r);
-    expect((await (await getApproval(check.id))!.view())).toMatchObject({ amount: 780, facts: [{ name: 'ひだまり日用品店' }, { name: 'ひだまり日用品店' }], rows: [['カードの残り', '5,000円'], ['注文番号', o.id]] });
+    expect((await (await getApproval(check.id))!.view())).toMatchObject({ amount: 780, facts: [{ name: 'ひだまり日用品店' }, { name: 'ひだまり日用品店' }], rows: [['カードの残り', '5,000円']] });
     expect(await Promise.all([executeCheck(check), executeCheck(check), executeCheck(check)])).toContain('DONE');
-    expect((await getCheck(check.id))!.status).toBe('DONE');
-    expect([await left(card), (await getOrder(o.id))!.status]).toEqual([4220, 'PAID']);
-    expect(await executeCheck(check)).toBe('DONE');
-    expect(await payOrder(a.userId, o.id)).toMatchObject({ result: 'PAID', already: true });
+    // 承認しただけでは、まだ払っていない
+    await unpaid(card, o.id);
+    expect((await paymentState(check.id))!.result).toBe('APPROVED');
+    // 番号を 2 つもらっても、1 回の承認で払えるのは 1 回だけ
+    const [first, spare] = [await issue(a.userId, o.id), await issue(a.userId, o.id)];
+    expect((await payAtShop(o.id, first.number)).result).toBe('PAID');
+    expect([await left(card), (await paymentState(check.id))!.result, await executeCheck(check)]).toEqual([4220, 'PAID', 'DONE']);
+    const same = await order(['hidamari-detergent']);
+    expect((await payAtShop(same.id, spare.number)).result).toBe('DECLINED');
+    expect((await payOrder(a.userId, same.id)).result).toBe('NEEDS_APPROVAL');
     expect((await payOrder(a.userId, (await order(['hidamari-tissue'])).id)).result).toBe('PAID');
-    // 前の承認は、次の支払いには使えない
-    expect((await payOrder(a.userId, (await order(['hidamari-detergent'])).id)).result).toBe('NEEDS_APPROVAL');
     expect(await left(card)).toBe(4220 - 398);
     await audit();
   });
@@ -445,15 +531,15 @@ describe('決めた額を超える支払いの承認', () => {
     const { a } = await issued({ approveOver: 0 });
     expect((await payOrder(a.userId, (await order(['hidamari-soap'])).id)).result).toBe('NEEDS_APPROVAL');
   });
-  it('署名は、カード、店、注文、金額に結び付く。書き換えた手続き、取り消し、期限切れ、古い手続きでは払えない', async () => {
+  it('署名は、カード、店、金額に結び付く。書き換えた手続き、取り消し、期限切れ、古い手続きでは番号が出ない', async () => {
     const { a, card, o, check } = await waiting(), c = checkChallenge(check);
-    for (const over of [{ amount: 1 }, { orderId: 'x' }, { shop: 'asatsuyu' }, { cardId: 'x' }, { userId: 'x' }, { nonce: 'x' }]) expect(checkChallenge({ ...check, ...over })).not.toBe(c);
+    for (const over of [{ amount: 1 }, { shop: 'asatsuyu' }, { cardId: 'x' }, { userId: 'x' }, { nonce: 'x' }]) expect(checkChallenge({ ...check, ...over })).not.toBe(c);
     await patch(`CHECK#${check.id}`, 'amount', 1);
     expect(await executeCheck(check)).toBe('PENDING');
     await patch(`CHECK#${check.id}`, 'amount', 780);
     await patch(`CHECK#${check.id}`, 'expiresAt', 1);
     expect(await executeCheck(check)).toBe('EXPIRED');
-    const again = async () => { const r = await payOrder(a.userId, o.id); return (await getCheck((r as { approvalId: string }).approvalId))!.check; };
+    const again = async () => { const r = await payOrder(a.userId, o.id); return (await getCheck((r as { id: string }).id))!.check; };
     const second = await again();
     expect(second.id).not.toBe(check.id);
     await cancelCheck(second.id);
@@ -461,58 +547,44 @@ describe('決めた額を超える支払いの承認', () => {
     const third = await again();
     await prepareTransfer(a.userId, { bank: 'みかづき銀行', number: '1234567' }, 1);
     expect(await executeCheck(third)).toBe('SUPERSEDED');
+    // 承認の後、使わないまま時間が過ぎた
+    const fourth = await again();
+    expect(await executeCheck(fourth)).toBe('DONE');
+    await patch(`CHECK#${fourth.id}`, 'useBy', 1);
+    expect([(await paymentState(fourth.id))!.result, (await payOrder(a.userId, o.id)).result]).toEqual(['EXPIRED', 'NEEDS_APPROVAL']);
     await unpaid(card, o.id);
   });
-  it('お店からの請求は、銀行の承認の記録がなければ断る。別の注文の承認も使えない', async () => {
+  it('請求は、銀行の承認の記録がなければ断る。別の承認も使えない', async () => {
     const { a, card, o, check } = await waiting({ approveOver: 700 });
-    hook.bank = () => 'fail';
-    expect(await executeCheck(check)).toBe('PENDING'); // 請求が届かなかった。承認は期限まで残る
-    hook.bank = undefined;
-    const jws = hook.seen.filter((x) => x.path === '/card/authorize').at(-1)!.body;
-    const payment = JSON.parse(hook.seen.filter((x) => x.path.endsWith('/pay')).at(-1)!.body).payment as string;
-    const pk = `PAY#${createHash('sha256').update(payment).digest('hex')}`;
-    expect(await post('/card/authorize', jws)).toBe(false); // 無効にしたトークン
-    await patch(pk, 'status', 'ISSUED');
-    const cheap = await order(['hidamari-detergent']);
-    await payOrder(a.userId, cheap.id);
-    for (const [key, field, bad, good] of [[pk, 'approvalId', 'none', check.id], [pk, 'approvalId', '', check.id], [`CHECK#${check.id}`, 'status', 'PENDING', 'APPROVED'], [`CHECK#${check.id}`, 'status', 'CANCELLED', 'APPROVED'], [`CHECK#${check.id}`, 'expiresAt', 1, check.expiresAt], [`CHECK#${check.id}`, 'orderId', cheap.id, o.id], [`CHECK#${check.id}`, 'amount', 779, 780], [`CHECK#${check.id}`, 'userId', 'x', a.userId]] as const) {
+    expect(await executeCheck(check)).toBe('DONE');
+    const { number: payment } = await issue(a.userId, o.id), charge = () => toBank('charge', o.id, { merchant: 'hidamari', amount: 780, payment });
+    for (const [key, field, bad, good] of [[pk(payment), 'approvalId', 'none', check.id], [pk(payment), 'approvalId', '', check.id], [`CHECK#${check.id}`, 'status', 'PENDING', 'APPROVED'], [`CHECK#${check.id}`, 'status', 'CANCELLED', 'APPROVED'], [`CHECK#${check.id}`, 'useBy', 1, 9_999_999_999], [`CHECK#${check.id}`, 'shop', 'asatsuyu', 'hidamari'], [`CHECK#${check.id}`, 'amount', 779, 780], [`CHECK#${check.id}`, 'userId', 'x', a.userId]] as const) {
       await patch(key, field, bad);
-      expect(await post('/card/authorize', jws), `${field} ${bad}`).toBe(false);
+      expect(await charge(), `${field} ${bad}`).toBe(false);
       await patch(key, field, good);
     }
     await unpaid(card, o.id);
-    expect(await post('/card/authorize', jws)).toBe(true);
-    expect([(await getCheck(check.id))!.check.status, await left(card)]).toEqual(['DONE', 4220]);
+    expect(await charge()).toBe(true);
+    expect([(await getCheck(check.id))!.check.status, await left(card)]).toEqual(['USED', 4220]);
   });
-  it('承認を待つ間に、停止、解約、残り不足、期限切れになれば、承認しても払えない', async () => {
-    for (const [i, act] of ([
+  it('承認を待つ間に、停止、解約、残り不足、期限切れになれば、承認できない。承認した後でも払えない', async () => {
+    const acts: ((userId: string, card: Card) => Promise<unknown>)[] = [
       (u, c) => stopCard(u, c.id), (u, c) => closeCard(u, c.id), (_, c) => patch(`CARD#${c.id}`, 'lastDay', '2020-01-01'),
       async (u) => { for (let n = 0; n < 11; n++) await payOrder(u, (await order(['hidamari-tissue'])).id); },
-    ] as ((userId: string, card: Card) => Promise<unknown>)[]).entries()) {
+    ];
+    for (const [i, act] of acts.entries()) {
       const { a, card, o, check } = await waiting();
       await act(a.userId, card);
-      const [x, y] = [await left(card), await balanceOf(a.accountId)];
       expect(await executeCheck(check), String(i)).toBe('FAILED');
-      expect([await left(card), await balanceOf(a.accountId), (await getOrder(o.id))!.status]).toEqual([x, y, 'UNPAID']);
+      const y = await waiting();
+      expect(await executeCheck(y.check)).toBe('DONE');
+      const { number } = await issue(y.a.userId, y.o.id);
+      await act(y.a.userId, y.card);
+      const kept = [await left(y.card), await balanceOf(y.a.accountId)];
+      expect((await payAtShop(y.o.id, number)).result, String(i)).toBe('DECLINED');
+      expect([await left(y.card), await balanceOf(y.a.accountId)]).toEqual(kept);
+      expect((await getOrder(o.id))!.status).toBe('UNPAID');
     }
-    await audit();
-  });
-  it('承認の後で切れても、もう一度の依頼で 2 重に払わずに終わる', async () => {
-    const { a, card, o, check } = await waiting();
-    hook.bank = () => 'fail';
-    expect(await executeCheck(check)).toBe('PENDING');
-    hook.bank = undefined;
-    await unpaid(card, o.id);
-    expect(await payOrder(a.userId, o.id)).toMatchObject({ result: 'PAID', already: false, remaining: 4220 });
-    const next = await waiting();
-    hook.bank = () => 'drop-after';
-    expect(await executeCheck(next.check)).toBe('DONE'); // 引き落としは済み、返事だけが切れた
-    hook.bank = undefined;
-    expect((await getCheck(next.check.id))!.check.unconfirmed).toBe(true);
-    expect(await payOrder(next.a.userId, next.o.id)).toMatchObject({ result: 'PAID', already: true, remaining: 4220 });
-    expect((await getCheck(next.check.id))!.check.unconfirmed).toBe(false);
-    expect((await returnOrder(next.o.id)).status).toBe('REFUNDED');
-    expect(await left(next.card)).toBe(5000);
     await audit();
   });
 });
@@ -523,12 +595,12 @@ describe('返品', () => {
     const o = await order(['hidamari-pan', 1]).then(async (x) => { await expect(returnOrder(x.id)).rejects.toThrow('まだ支払われていない'); return order(['hidamari-detergent']); });
     await payOrder(a.userId, o.id);
     const { number } = (await getOrder(o.id))!;
-    const back = async (amount: number, refundId: string, shop = 'hidamari', id = o.id, no: string | undefined = number) => post('/card/refund', await sign(shop, 'refund', id, { amount, refundId, number: no }));
+    const back = async (amount: number, refundId: string, merchant = 'hidamari', id = o.id, no: string | undefined = number) => toBank('refund', id, { merchant, amount, refundId, number: no });
     const rid = 'refund-aaaaaaaaaaaaaaaaaaaa';
     expect(await back(781, rid)).toBe(false);
     // 取引番号が違う、または付いていない返金
     expect(await back(780, rid, 'hidamari', o.id, '2222-2222-2222')).toBe(false);
-    expect(await post('/card/refund', await sign('hidamari', 'refund', o.id, { amount: 780, refundId: rid }))).toBe(false);
+    expect(await toBank('refund', o.id, { merchant: 'hidamari', amount: 780, refundId: rid })).toBe(false);
     expect(await back(0, rid)).toBe(false);
     expect(await back(-5, rid)).toBe(false);
     expect(await back(780, rid, 'asatsuyu')).toBe(false);
@@ -536,7 +608,7 @@ describe('返品', () => {
     expect(await left(card)).toBe(4220);
     // 応答が切れてから、やり直す
     hook.bank = () => 'drop-after';
-    await expect(returnOrder(o.id)).rejects.toThrow('銀行に返金を頼めませんでした');
+    await expect(returnOrder(o.id)).rejects.toThrow('返金を頼めませんでした');
     hook.bank = undefined;
     expect((await returnOrder(o.id)).status).toBe('REFUNDED');
     expect((await returnOrder(o.id)).status).toBe('REFUNDED');
@@ -544,7 +616,8 @@ describe('返品', () => {
     expect(await back(1, rid)).toBe(false);
     expect(await left(card)).toBe(5000);
     expect((await usesOf(card)).map((l) => [l.description, l.amount])).toEqual([['返金 ひだまり日用品店', 780], ['ひだまり日用品店', -780]]);
-    expect(await payOrder(a.userId, o.id)).toMatchObject({ result: 'DECLINED', reason: expect.stringContaining('返品されています') });
+    await expect(payOrder(a.userId, o.id)).rejects.toThrow('返品されています');
+    expect(await left(card)).toBe(5000);
     await audit();
   });
   it('一部ずつの返金を同時に受けても、合計は払った額まで。解約と重なっても、お金は消えない', async () => {
@@ -552,8 +625,7 @@ describe('返品', () => {
     const o = await order(['hidamari-detergent']);
     await payOrder(a.userId, o.id);
     const { number } = (await getOrder(o.id))!;
-    const jws = await Promise.all(Array.from({ length: 4 }, (_, i) => sign('hidamari', 'refund', o.id, { number, amount: 300, refundId: `refund-part-xxxxxxxxxxxx${i}` })));
-    const rs = await Promise.all([...jws.map((j) => post('/card/refund', j)), closeCard(a.userId, card.id).then(() => 'closed')]);
+    const rs = await Promise.all([...Array.from({ length: 4 }, (_, i) => toBank('refund', o.id, { merchant: 'hidamari', number, amount: 300, refundId: `refund-part-xxxxxxxxxxxx${i}` })), closeCard(a.userId, card.id).then(() => 'closed')]);
     expect(rs.filter((r) => r === true)).toHaveLength(2);
     expect([await balanceOf(a.accountId), await left(card)]).toEqual([before - 780 + 600, 0]);
     await audit();

@@ -4,16 +4,22 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { CreateTableCommand } from '@aws-sdk/client-dynamodb';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { shopNames } from '@gekko/core';
 import { savePasskey } from '../auth/store.ts';
 import { accountOf, balanceOf, openAccount } from './bank.ts';
-import { db } from './db.ts';
+import type { BankId } from './brand.ts';
+import { db, settings } from './db.ts';
 import type { UrlEvent, UrlResult } from './lambda-http.ts';
-import { createTestTable } from './testing.ts';
+import { createTestTable, newTable } from './testing.ts';
 
 type Handler = (e: UrlEvent) => Promise<UrlResult>;
 const HOST = 'bank.test', RESOURCE = `https://${HOST}/bank/mcp`;
 const servers: Server[] = [];
 export let mcp: Handler, auth: Handler, shop: Handler;
+/** もう 1 つの銀行の設定。1 つ目は、環境変数のまま動く。口座とカードは別々で、利用者とパスキーは同じものを使う */
+const second: Record<string, string> = { BANK_ID: 'umineko' };
+/** この銀行の設定で動かす */
+export const at = <X>(bank: BankId, f: () => X): X => (bank === 'gekko' ? f() : settings.run({ ...settings.getStore(), ...second }, f));
 let jwt: CryptoKey, issuer: string;
 export const event = (method: string, path: string, body?: string, headers: Record<string, string> = {}): UrlEvent => ({ rawPath: path, rawQueryString: '', headers, body, isBase64Encoded: false, requestContext: { domainName: HOST, http: { method } } });
 export const textOf = (r: UrlResult) => (r.isBase64Encoded ? Buffer.from(r.body, 'base64').toString() : r.body);
@@ -33,7 +39,7 @@ export async function start() {
   const base = process.env.BANK_TABLE!;
   const text = (AttributeName: string) => ({ AttributeName, AttributeType: 'S' as const });
   const KeySchema = [{ AttributeName: 'pk', KeyType: 'HASH' as const }, { AttributeName: 'sk', KeyType: 'RANGE' as const }];
-  await db.send(new CreateTableCommand({ TableName: process.env.SHOP_TABLE = `${base}-shop`, BillingMode: 'PAY_PER_REQUEST', AttributeDefinitions: [text('pk'), text('sk')], KeySchema }));
+  process.env.SHOP_TABLE = await newTable('shop');
   await db.send(new CreateTableCommand({
     TableName: process.env.AUTH_TABLE = `${base}-auth`, BillingMode: 'PAY_PER_REQUEST', AttributeDefinitions: [text('pk'), text('sk'), text('gsi1pk')], KeySchema,
     GlobalSecondaryIndexes: [{ IndexName: 'gsi1', KeySchema: [{ AttributeName: 'gsi1pk', KeyType: 'HASH' }], Projection: { ProjectionType: 'ALL' } }],
@@ -42,17 +48,24 @@ export async function start() {
   jwt = pair.privateKey;
   const jwks = JSON.stringify({ keys: [{ ...(await exportJWK(pair.publicKey)), alg: 'RS256', kid: 'k' }] });
   issuer = await listen(async (method, path, body, headers) => (path === '/jwks' ? { statusCode: 200, headers: { 'content-type': 'application/json' }, body: jwks, isBase64Encoded: false } : auth(event(method, path, body, headers))));
+  second.BANK_TABLE = await newTable('umineko');
+  process.env.NETWORK_TABLE = await newTable('network');
+  let network: Handler;
   process.env.MERCHANT_ORIGIN = await listen((method, path, body, headers) => shop(event(method, path, body || undefined, headers)));
-  Object.assign(process.env, { ISSUER: issuer, BANK_ORIGIN: issuer, RESOURCE, PUBLIC_HOST: HOST });
-  [mcp, auth, shop] = (await Promise.all([import('../mcp/index.ts'), import('../auth/index.ts'), import('../../../shop/src/index.ts')])).map((m) => m.handler) as [Handler, Handler, Handler];
+  process.env.NETWORK_ORIGIN = await listen((method, path, body, headers) => network(event(method, path, body || undefined, headers)));
+  // 請求を受ける所は銀行ごとに分け、ログインの発行者は 1 つにする
+  second.ISSUER = await listen((method, path, body, headers) => at('umineko', () => auth(event(method, path, body, headers))));
+  Object.assign(process.env, { ISSUER: issuer, BANK_ORIGINS: JSON.stringify({ 990001: issuer, 990002: second.ISSUER }), RESOURCE, PUBLIC_HOST: HOST });
+  [mcp, auth, shop, network] = (await Promise.all([import('../mcp/index.ts'), import('../auth/index.ts'), import('../../../shop/src/index.ts'), import('../../../network/src/index.ts')])).map((m) => m.handler) as [Handler, Handler, Handler, Handler];
 }
 export const stop = () => servers.forEach((s) => s.close());
 
 const sha = (x: string | Buffer) => createHash('sha256').update(x).digest();
-/** 口座と試験用のパスキーを持つ人。minutes は、アクセストークンの期限 */
-export async function person(name: string, minutes = 5) {
+/** 口座と試験用のパスキーを持つ人。minutes は、アクセストークンの期限。like に別の銀行の口座の ID を渡すと、同じ明細と残高になる */
+export async function person(name: string, minutes = 5, bank: BankId = 'gekko', like?: string) {
+  return at(bank, async () => {
   const userId = `h-${name}`;
-  await openAccount(userId, { name, kana: '', birthday: '1990-04-01', address: '月見市' }, { purpose: 'x', occupation: 'x' }, userId);
+  await openAccount(userId, { name, kana: '', birthday: '1990-04-01', address: '月見市' }, { purpose: 'x', occupation: 'x' }, userId, like ? () => like : undefined);
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const { x, y } = publicKey.export({ format: 'jwk' }), credentialId = randomBytes(16).toString('base64url');
   // COSE の形の公開鍵（EC2、ES256、P-256）
@@ -61,10 +74,10 @@ export async function person(name: string, minutes = 5) {
   const token = await new SignJWT({ scope: 'bank', client_id: 't' }).setProtectedHeader({ alg: 'RS256', kid: 'k', typ: 'at+jwt' }).setIssuer(issuer).setAudience(RESOURCE).setSubject(userId).setIssuedAt().setExpirationTime(`${minutes}m`).sign(jwt);
   const accountId = (await accountOf(userId))!.accountId;
   return {
-    userId, accountId, token, balance: () => balanceOf(accountId),
-    call: async (tool: string, args: object = {}, more: object = {}, capabilities: object = { elicitation: { form: {} } }) => rpc(mcp, '/mcp', { name: tool, arguments: args, ...more }, { authorization: `Bearer ${token}` }, capabilities),
-    list: () => rpc(mcp, '/mcp', {}, { authorization: `Bearer ${token}` }, {}, 'tools/list'),
-    read: (uri: string) => rpc(mcp, '/mcp', { uri }, { authorization: `Bearer ${token}`, 'mcp-name': uri }, {}, 'resources/read'),
+    bank, userId, accountId, token, balance: () => at(bank, () => balanceOf(accountId)),
+    call: async (tool: string, args: object = {}, more: object = {}, capabilities: object = { elicitation: { form: {} } }) => at(bank, () => rpc(mcp, '/mcp', { name: tool, arguments: args, ...more }, { authorization: `Bearer ${token}` }, capabilities)),
+    list: () => at(bank, () => rpc(mcp, '/mcp', {}, { authorization: `Bearer ${token}` }, {}, 'tools/list')),
+    read: (uri: string) => at(bank, () => rpc(mcp, '/mcp', { uri }, { authorization: `Bearer ${token}`, 'mcp-name': uri }, {}, 'resources/read')),
     /** 承認ページの用意した内容に、パスキーで署名する */
     signature: (challenge: string) => {
       const client = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin: `https://${HOST}` }));
@@ -73,6 +86,7 @@ export async function person(name: string, minutes = 5) {
       return { id: credentialId, rawId: credentialId, type: 'public-key', clientExtensionResults: {}, response: { clientDataJSON: b(client), authenticatorData: b(data), signature: b(signBytes('sha256', Buffer.concat([data, sha(client)]), privateKey)) } };
     },
   };
+  });
 }
 const VERSION = '2026-07-28';
 export async function rpc(h: Handler, path: string, params: Record<string, unknown>, headers: Record<string, string> = {}, capabilities: object = {}, method = 'tools/call'): Promise<any> {
@@ -88,5 +102,13 @@ export const said = (r: any) => r.content.map((c: any) => c.text).join('\n') as 
 export const visit = async (method: string, path: string, body?: object) => { const r = await auth(event(method, path, body && JSON.stringify(body), { 'content-type': 'application/json' })); return { status: r.statusCode, text: textOf(r), json: () => JSON.parse(textOf(r)) }; };
 export const pathOf = (url: string) => new URL(url).pathname;
 export type Person = Awaited<ReturnType<typeof person>>;
-export const approve = async (by: Person, path: string) => visit('POST', `${path}/verify`, by.signature((await visit('POST', `${path}/options`, {})).json().challenge));
+export const approve = async (by: Person, path: string) => at(by.bank, async () => visit('POST', `${path}/verify`, by.signature((await visit('POST', `${path}/options`, {})).json().challenge)));
+export const atShop = (name: string, args: object) => rpc(shop, '/mcp', { name, arguments: args });
+/** Claude の代わりに、銀行で番号をもらい、お店に渡して払う。番号が出なければ、銀行の返事だけを返す */
+export async function pay(by: Person, orderId: string): Promise<{ bank: any; shop?: any }> {
+  const o = (await (await import('../../../shop/src/orders.ts')).getOrder(orderId))!;
+  const bank = await by.call('issue_card_number', { shop: shopNames([o.shop])[0], amount: o.amount });
+  const cardNumber = said(bank).match(/\d{16}/)?.[0];
+  return cardNumber ? { bank, shop: await atShop('pay_order', { orderId, cardNumber }) } : { bank };
+}
 export const order = async (...items: { productId: string; quantity: number }[]) => said(await rpc(shop, '/mcp', { name: 'create_order', arguments: { items } })).match(/order-[\w-]+/)![0];

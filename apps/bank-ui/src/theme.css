@@ -16,7 +16,7 @@ header{position:relative;overflow:hidden;flex:none;padding:1rem 1.5rem;backgroun
 .moon{width:128px;height:128px;margin:.75rem .25rem .5rem auto;border-radius:50%;background:var(--moon);color:var(--night)}.moon .gecko{display:block;width:104px;height:104px;transform:translate(13px,15px)}
 .sky h1,.sky .n{position:relative;margin:0}.sky h1{font-size:1.375rem;line-height:1.4;word-break:auto-phrase;text-wrap:balance}.sky .n+*{margin:0}
 .sky.pay h1{font-size:1rem}.sky .n{white-space:nowrap;font-size:min(3rem,12.5vw);font-weight:600;line-height:1.2;letter-spacing:-.01em;font-variant-numeric:tabular-nums}.sky .n small{margin-left:.25rem;font-size:50%}#prefix{margin-right:.5rem;font-size:1rem;font-weight:400;letter-spacing:0}#prefix:empty{display:none}
-/* ヤモリは、振込が済むと月を横切って進む */
+/* ロゴの動物は、振込が済むと月を横切って進む */
 .moon .gecko{transition:transform 1.4s cubic-bezier(.4,0,.2,1)}.paid .moon .gecko{transform:translate(17px,8px)}
 /* 承認では月を小さくし、照らし合わせる金額、名前、口座番号に場所を譲る */
 .pay .moon{width:72px;height:72px;margin:.5rem 0 0 auto}.pay .moon .gecko{width:58px;height:58px;transform:translate(7px,8px)}.pay.paid .moon .gecko{transform:translate(10px,4px)}

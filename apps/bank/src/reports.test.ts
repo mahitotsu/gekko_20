@@ -1,7 +1,7 @@
 /** 困ったときの申し出。会話のツールと、担当者の対応を、手元の銀行とお店で通す */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { todayJst } from '@gekko/core';
-import { approve, order, person, said, start, stop, type Person } from './lib/harness.ts';
+import { approve, order, pay, person, said, start, stop, type Person } from './lib/harness.ts';
 import { accountOf, linesOf } from './lib/bank.ts';
 import { audit } from './lib/testing.ts';
 
@@ -108,7 +108,7 @@ describe('身に覚えのない支払い', () => {
     const c = await a.call('prepare_ai_card', { cards: [{ name: '日用品', total: 5000, perPayment: 2000, shops: ['ひだまり日用品店'], days: 7 }] });
     await approve(a, `/approve/${c.structuredContent.id}`);
     const orderId = await order({ productId: 'hidamari-detergent', quantity: 1 });
-    await a.call('pay_order', { orderId });
+    await pay(a, orderId);
     expect(said(await a.call('look_up_transaction', { amount: 780 }))).toContain(`注文 ${orderId}`);
     const p = await draft(a, await find(a, { amount: 780, name: 'ひだまり' }), 'unknown_payment');
     expect(said(p)).toContain('AI 用カード「日用品」は、この申し出では止まりません');

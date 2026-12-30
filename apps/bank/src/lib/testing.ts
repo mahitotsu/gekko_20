@@ -3,24 +3,29 @@ import { CreateTableCommand } from '@aws-sdk/client-dynamodb';
 import { ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { customer } from '@gekko/core';
 import { expect } from 'vitest';
-import { db } from './db.ts';
+import { db, env } from './db.ts';
 
-export async function createTestTable() {
-  if (!process.env.AWS_ENDPOINT_URL_DYNAMODB?.includes('127.0.0.1')) throw new Error('ローカル版の DynamoDB でだけ動かしてください');
-  process.env.BANK_TABLE = `test-${Date.now()}-${process.pid}`;
+const create = async (TableName: string) => {
   await db.send(new CreateTableCommand({
-    TableName: process.env.BANK_TABLE, BillingMode: 'PAY_PER_REQUEST',
+    TableName, BillingMode: 'PAY_PER_REQUEST',
     AttributeDefinitions: [{ AttributeName: 'pk', AttributeType: 'S' }, { AttributeName: 'sk', AttributeType: 'S' }],
     KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }, { AttributeName: 'sk', KeyType: 'RANGE' }],
   }));
+  return TableName;
+};
+export async function createTestTable() {
+  if (!process.env.AWS_ENDPOINT_URL_DYNAMODB?.includes('127.0.0.1')) throw new Error('ローカル版の DynamoDB でだけ動かしてください');
+  process.env.BANK_TABLE = await create(`test-${Date.now()}-${process.pid}`);
 }
+/** お店や決済会社などの、別のテーブル */
+export const newTable = (name: string) => create(`${process.env.BANK_TABLE}-${name}`);
 
 /** 全仕訳の合計が 0、残高が明細の合計と一致し、負の残高がない */
 export async function audit() {
   const all: Record<string, any>[] = [];
   let start: Record<string, any> | undefined;
   do {
-    const r = await db.send(new ScanCommand({ TableName: process.env.BANK_TABLE, ExclusiveStartKey: start }));
+    const r = await db.send(new ScanCommand({ TableName: env('BANK_TABLE'), ExclusiveStartKey: start }));
     all.push(...(r.Items ?? [])); start = r.LastEvaluatedKey;
   } while (start);
   const byAccount = new Map<string, number>();

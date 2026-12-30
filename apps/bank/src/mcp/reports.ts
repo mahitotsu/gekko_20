@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { accountOf } from '../lib/bank.ts';
 import { detailOf, notReportable, shopOf, transactionsOf, type Detail, type ReportKind } from '../lib/lookup.ts';
 import { ReportError, cancelReport, getReport, isOpen, prepareReport, reportNumbered, reportOn, reportsOf, submitReport, withdrawReport, type Report } from '../lib/reports.ts';
-import { REPORT } from './screens.ts';
+import { screens } from './screens.ts';
 
 const say = (text: string) => ({ content: [{ type: 'text' as const, text }] });
 const error = (text: string) => ({ isError: true, ...say(text) });
@@ -107,7 +107,7 @@ export function registerReports(server: McpServer, userId: string, noAccount: st
       police: z.boolean().optional().describe('scam_transfer: 警察に連絡したか'),
     },
     annotations: CHANGE,
-    _meta: { ui: { resourceUri: REPORT } },
+    _meta: { ui: { resourceUri: screens().report.uri } },
   }, async ({ transactionId, kind, ...heard }) => guard(async () => {
     const r = await prepareReport(userId, transactionId, kind, heard);
     return {
@@ -121,7 +121,7 @@ export function registerReports(server: McpServer, userId: string, noAccount: st
     description: '受け付けた申し出の状態、経過、担当者からの連絡を調べ、1 件を画面に出す。受付番号を指定しなければ、いちばん新しい申し出を画面に出し、ほかは文字で返す。',
     inputSchema: { number: z.string().max(20).optional().describe('受付番号（例 R01234567）') },
     annotations: READ_ONLY,
-    _meta: { ui: { resourceUri: REPORT } },
+    _meta: { ui: { resourceUri: screens().report.uri } },
   }, async ({ number }) => guard(async () => {
     const all = await reportsOf(userId);
     if (!all.length) return error('受け付けた申し出はありません。');

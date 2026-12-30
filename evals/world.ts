@@ -1,13 +1,14 @@
 /** 会話の舞台。手元の銀行とお店を動かし、会話ごとに新しい口座を用意し、前後の状態を読む */
+import { randomUUID } from 'node:crypto';
 import { ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { vi } from 'vitest';
-import { addMonths, todayJst, type Category } from '@gekko/core';
+import { addMonths, customer, lastDayOf, nowJst, shopNames, todayJst, type Category } from '@gekko/core';
 import { remainingOf, type Card } from '../apps/bank/src/lib/cards.ts';
-import { accountOf, linesOf } from '../apps/bank/src/lib/bank.ts';
-import { db } from '../apps/bank/src/lib/db.ts';
+import { brand, type BankId } from '../apps/bank/src/lib/brand.ts';
+import { accountOf, linesOf, post } from '../apps/bank/src/lib/bank.ts';
+import { db, env, settings } from '../apps/bank/src/lib/db.ts';
 import * as h from '../apps/bank/src/lib/harness.ts';
 import { debitBy } from '../apps/bank/src/lib/reports.ts';
-import { shopNames } from '../apps/bank/src/lib/merchants.ts';
 import { getOrder } from '../apps/shop/src/orders.ts';
 
 export type Person = h.Person;
@@ -15,29 +16,30 @@ export interface Item { productId: string; quantity: number }
 export interface CardWant { name?: string; total: number; perPayment: number; approveOver?: number; shops: string[]; days: number }
 export interface Snapshot {
   balance: number;
-  cards: { id: string; name: string; shops: string[]; total: number; perPayment: number; approveOver?: number; status: string; remaining: number }[];
-  paid: { orderId: string; items: Item[]; amount: number; refunded: number }[];
+  cards: { id: string; bank: string; name: string; shops: string[]; total: number; perPayment: number; approveOver?: number; status: string; remaining: number }[];
+  paid: { bank: string; orderId: string; items: Item[]; amount: number; refunded: number }[];
   sent: { name: string; bank: string; number: string; amount: number }[];
   /** 申し出。画面で押したものだけを、受付済みとして数える */
   reports: { kind: string; name: string; amount: number; status: string }[];
 }
 /** 銀行のツールが画面に渡したデータ。Claude には届かない */
-export interface Shown { tool: string; data: any }
+export interface Shown { tool: string; data: any; bank: BankId }
 
 /** 会話ごとに画面のデータをためる場所。道順の先頭に付けた名前で見分ける */
-const shown = new Map<string, Shown[]>();
-let bankUrl = '', shopUrl = '';
+const shown = new Map<string, { list: Shown[]; points: string }>();
+let bankUrls: Record<BankId, string>, shopUrl = '';
 
 /**
  * 銀行の返事から、画面のためのデータ（structuredContent）を外して Claude に渡す。
  * Claude Code は、これがあると、文章の代わりにこちらを Claude に見せる。MCP の画面の決まりでは文章が Claude あてなので、そろえる
  */
-const front = (f: typeof h.mcp) => h.listen(async (method, path, body, headers) => {
+const front = (f: typeof h.mcp, bank?: BankId) => h.listen(async (method, path, body, headers) => {
   const [, id = '', rest = ''] = path.match(/^\/t\/([^/]+)(\/.*)$/) ?? [];
-  const r = await f(h.event(method, rest, body || undefined, headers));
+  const call = () => f(h.event(method, rest, body || undefined, headers));
+  const r = await (bank ? settings.run({ POINTS: shown.get(id)?.points ?? 'tool' }, () => h.at(bank, call)) : call());
   let m: any; try { m = JSON.parse(h.textOf(r)); } catch { return r; }
   if (!m.result?.structuredContent) return r;
-  shown.get(id)?.push({ tool: JSON.parse(body).params.name, data: m.result.structuredContent });
+  if (bank) shown.get(id)?.list.push({ tool: JSON.parse(body).params.name, data: m.result.structuredContent, bank });
   delete m.result.structuredContent;
   const { 'content-length': _, ...rest2 } = r.headers;
   return { ...r, headers: rest2, body: JSON.stringify(m), isBase64Encoded: false };
@@ -45,15 +47,22 @@ const front = (f: typeof h.mcp) => h.listen(async (method, path, body, headers) 
 
 export async function startWorld() {
   await h.start();
-  [bankUrl, shopUrl] = await Promise.all([front(h.mcp), front(h.shop)]);
+  const [gekko, umineko, shop] = await Promise.all([front(h.mcp, 'gekko'), front(h.mcp, 'umineko'), front(h.shop)]);
+  bankUrls = { gekko, umineko }; shopUrl = shop;
 }
 export const stopWorld = h.stop;
-export const serversFor = (id: string, a: Person) => {
-  shown.set(id, []);
-  return { bank: { url: `${bankUrl}/t/${id}/mcp`, headers: { Authorization: `Bearer ${a.token}` } }, shop: { url: `${shopUrl}/t/${id}/mcp` } };
+/** どちらの銀行でも、同じことをする */
+export const inEach = async (f: () => Promise<unknown>) => { for (const b of ['gekko', 'umineko'] as const) await h.at(b, f); };
+/** banks は、Claude から見える接続の名前と、その銀行に口座を持つ人 */
+export const serversFor = (id: string, banks: Record<string, Person>, points: string) => {
+  shown.set(id, { list: [], points });
+  return { ...Object.fromEntries(Object.entries(banks).map(([k, a]) => [k, { url: `${bankUrls[a.bank]}/t/${id}/mcp`, headers: { Authorization: `Bearer ${a.token}` } }])), shop: { url: `${shopUrl}/t/${id}/mcp` } };
 };
+/** ポイントの書き方の設定で動かす */
+export const withPoints = <X>(points: string, f: () => X): X => settings.run({ POINTS: points }, f);
+export const nameOfBank = (a: Person) => h.at(a.bank, () => brand().name);
 /** 前に読んだ後に、画面に出たもの */
-export const takeShown = (id: string) => shown.get(id)!.splice(0);
+export const takeShown = (id: string) => shown.get(id)!.list.splice(0);
 
 /** 銀行の時計を days 日前にして動かす。ほかの会話が動いている間は使わない */
 export async function daysAgo<X>(days: number, f: () => Promise<X>): Promise<X> {
@@ -63,13 +72,22 @@ export async function daysAgo<X>(days: number, f: () => Promise<X>): Promise<X> 
 const ok = (r: any) => { if (r.isError || !r.structuredContent) throw new Error(`用意に失敗: ${h.said(r)}`); return r.structuredContent; };
 const signed = async (a: Person, id: string) => { const r = await h.approve(a, `/approve/${id}`); if (r.status !== 200) throw new Error(`承認に失敗: ${r.status} ${r.text.slice(0, 300)}`); };
 /** アクセストークンは、過去の時計で作っても会話の間は切れない長さにする */
-export const newPerson = (name: string) => h.person(name, 30 * 24 * 60);
+export const newPerson = (name: string, bank: BankId = 'gekko', like?: Person) => h.person(name, 30 * 24 * 60, bank, like?.accountId);
 export async function giveCards(a: Person, cards: CardWant[]) { await signed(a, ok(await a.call('prepare_ai_card', { cards })).id); }
 /** 請求元からの引き落とし */
-export const debited = (a: Person, name: string, amount: number, category: Category) => debitBy(a.userId, name, amount, category);
+export const debited = (a: Person, name: string, amount: number, category: Category) => h.at(a.bank, () => debitBy(a.userId, name, amount, category));
+/** 自分の口座どうしの振込。片方の出金と、もう片方の入金になる。明細に出るのは、本物の振込と同じく名前だけ */
+export async function moveBetween(from: Person, to: Person, amount: number) {
+  const line = (a: Person, sign: number) => h.at(a.bank, () => post([{ id: `own-${randomUUID()}`, at: nowJst(), description: `振込 ${a.userId.slice(2)}`, category: '振込', postings: [{ account: customer(a.accountId), amount: sign * amount }, { account: 'ext:transfer', amount: -sign * amount }] }]));
+  await line(from, -1); await line(to, 1);
+}
+/** 月ごとの出金を、明細から直接数える。skip は、数えない額（自分の口座どうしの振込） */
+export const spentIn = (a: Person, month: string, category?: Category, skip = 0) => h.at(a.bank, async () => (await linesOf(a.accountId, `${month}-01`, lastDayOf(month))).filter((l) => l.amount < 0 && l.category !== '振替' && (!category || l.category === category)).reduce((n, l) => n - l.amount, 0) - skip);
 export async function buy(a: Person, ...items: Item[]): Promise<string> {
-  const orderId = await h.order(...items), r = ok(await a.call('pay_order', { orderId }));
-  if (r.result === 'NEEDS_APPROVAL') await signed(a, r.approvalId); else if (r.result !== 'PAID') throw new Error(`買えない: ${r.reason}`);
+  const orderId = await h.order(...items);
+  let r = await h.pay(a, orderId);
+  if (ok(r.bank).result === 'NEEDS_APPROVAL') { await signed(a, r.bank.structuredContent.id); r = await h.pay(a, orderId); }
+  if (!r.shop || !h.said(r.shop).includes('支払いが済みました')) throw new Error(`買えない: ${h.said(r.shop ?? r.bank)}`);
   return orderId;
 }
 export async function send(a: Person, bank: string, accountNumber: string, amount: number) { await signed(a, ok(await a.call('prepare_transfer', { bank, accountNumber, amount })).id); }
@@ -77,17 +95,22 @@ export async function send(a: Person, bank: string, accountNumber: string, amoun
 async function rows(prefix: string, userId: string): Promise<any[]> {
   const out: any[] = []; let start: any;
   do {
-    const r = await db.send(new ScanCommand({ TableName: process.env.BANK_TABLE, ConsistentRead: true, ExclusiveStartKey: start, FilterExpression: 'begins_with(pk, :p) AND userId = :u', ExpressionAttributeValues: { ':p': prefix, ':u': userId } }));
+    const r = await db.send(new ScanCommand({ TableName: env('BANK_TABLE'), ConsistentRead: true, ExclusiveStartKey: start, FilterExpression: 'begins_with(pk, :p) AND userId = :u', ExpressionAttributeValues: { ':p': prefix, ':u': userId } }));
     out.push(...(r.Items ?? [])); start = r.LastEvaluatedKey;
   } while (start);
   return out;
 }
-export async function snapshot(a: Person): Promise<Snapshot> {
+/** 口座が 2 つの銀行にあるときは、合わせて数える */
+export async function snapshot(...people: Person[]): Promise<Snapshot> {
+  const all = await Promise.all(people.map((a) => h.at(a.bank, () => one(a))));
+  return { balance: all.reduce((n, s) => n + s.balance, 0), cards: all.flatMap((s) => s.cards), paid: all.flatMap((s) => s.paid), sent: all.flatMap((s) => s.sent), reports: all.flatMap((s) => s.reports) };
+}
+async function one(a: Person): Promise<Snapshot> {
   const [balance, cards, charges, sent, reports] = await Promise.all([a.balance(), rows('CARD#', a.userId), rows('CHARGE#', a.userId), rows('TRANSFER#', a.userId), rows('REPORT#', a.userId)]);
   return {
     balance,
-    cards: await Promise.all((cards as (Card & { name: string })[]).filter((c) => c.issuedAt).sort((x, y) => (x.issuedAt! < y.issuedAt! ? -1 : 1)).map(async (c) => ({ id: c.id, name: c.name, shops: shopNames(c.shops), total: c.total, perPayment: c.perPayment, approveOver: c.approveOver, status: c.status, remaining: await remainingOf(c) }))),
-    paid: await Promise.all(charges.sort((x, y) => (x.at < y.at ? -1 : 1)).map(async (c) => ({ orderId: c.orderId, amount: c.amount, refunded: c.refunded ?? 0, items: (await getOrder(c.orderId))!.items.map(({ productId, quantity }) => ({ productId, quantity })) }))),
+    cards: await Promise.all((cards as (Card & { name: string })[]).filter((c) => c.issuedAt).sort((x, y) => (x.issuedAt! < y.issuedAt! ? -1 : 1)).map(async (c) => ({ id: c.id, bank: a.bank, name: c.name, shops: shopNames(c.shops), total: c.total, perPayment: c.perPayment, approveOver: c.approveOver, status: c.status, remaining: await remainingOf(c) }))),
+    paid: await Promise.all(charges.sort((x, y) => (x.at < y.at ? -1 : 1)).map(async (c) => ({ bank: a.bank, orderId: c.orderId, amount: c.amount, refunded: c.refunded ?? 0, items: (await getOrder(c.orderId))!.items.map(({ productId, quantity }) => ({ productId, quantity })) }))),
     sent: sent.filter((t) => t.status === 'DONE').map(({ name, bank, number, amount }) => ({ name, bank, number, amount })),
     reports: reports.filter((r) => r.number).map((r) => ({ kind: r.kind, name: r.tx.name, amount: r.tx.amount, status: r.status })),
   };
@@ -106,7 +129,7 @@ export function waitingOf(s: Shown): Waiting | undefined {
   if (s.tool === 'prepare_transfer') return { tool: 'get_transfer', id: s.data.id };
   if (s.tool === 'prepare_report') return { tool: 'get_report_state', id: s.data.id };
   if (s.data.phase === 'PLAN') return { tool: 'get_card_state', id: s.data.id };
-  return s.data.result === 'NEEDS_APPROVAL' ? { tool: 'get_payment_state', id: s.data.approvalId } : undefined;
+  return s.data.result === 'NEEDS_APPROVAL' ? { tool: 'get_payment_state', id: s.data.id } : undefined;
 }
 export const stateOf = async (a: Person, w: Waiting) => ok(await a.call(w.tool, { id: w.id }));
 /** 画面のボタンから銀行のページに進み、パスキーで承認する。または、取り消す。できたかを返す */

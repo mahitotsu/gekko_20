@@ -2,13 +2,13 @@ import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
+import { brand } from '../lib/brand.ts';
 import { bumpCounter, getPasskey, passkeysOf, savePasskey } from './store.ts';
 
-const RP_NAME = 'ゲッコー銀行（ダミー）';
 
 export const registrationOptions = (rpID: string, userId: string, name: string) =>
   generateRegistrationOptions({
-    rpName: RP_NAME, rpID, userID: new TextEncoder().encode(userId), userName: name, userDisplayName: name, attestationType: 'none',
+    rpName: `${brand().name}（ダミー）`, rpID, userID: new TextEncoder().encode(userId), userName: name, userDisplayName: name, attestationType: 'none',
     authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
   });
 

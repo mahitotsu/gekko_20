@@ -7,12 +7,13 @@ import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateComma
 import { LedgerError, customer, nowJst } from '@gekko/core';
 import { StateChangedError, accountByNumber, accountOf, balanceOf, linesOf, post, type Account } from './bank.ts';
 import { db, env, now } from './db.ts';
+import { brand } from './brand.ts';
 import { APPROVAL_TTL, latestCheck, latestPut, pendingStatus, type ApprovalStatus } from './latest.ts';
 
-export const OWN_BANK = 'ゲッコー銀行';
-/** 1 つ目以外は、すべて架空の銀行 */
-export const BANKS = [OWN_BANK, 'みかづき銀行', 'こもれび銀行', 'よあけ信用金庫'] as const;
-export type Bank = (typeof BANKS)[number];
+export const ownBank = () => brand().name;
+/** 振り込める銀行。1 つ目は自分の銀行 */
+export const banks = (): [string, ...string[]] => [ownBank(), 'みかづき銀行', 'こもれび銀行', 'よあけ信用金庫'];
+export type Bank = string;
 export const MAX_AMOUNT = 1_000_000;
 /** 質問フォームで入力された相手を、覚えておく時間 */
 const ENTERED_TTL = 15 * 60;
@@ -49,7 +50,7 @@ const GIVEN = ['あおい', 'いつき', 'かなで', 'さくら', 'つばさ', 
 
 /** 口座の名義を調べる。ほかの銀行あては模擬で、番号ごとに決まった架空の名前を返す */
 async function nameOf(bank: Bank, number: string): Promise<string | undefined> {
-  if (bank === OWN_BANK) return (await accountByNumber(number))?.person.name;
+  if (bank === ownBank()) return (await accountByNumber(number))?.person.name;
   const h = hash(bank, number);
   return SAMPLES.find((s) => s.bank === bank && s.number === number)?.name ?? `${FAMILY[h[0]! % 8]} ${GIVEN[h[1]! % 8]}`;
 }
@@ -67,11 +68,11 @@ export async function payeesOf(userId: string): Promise<Payee[]> {
 
 /** 銀行名と番号から相手を調べる。振り込めない相手は、理由を付けて断る */
 async function lookUp(a: Account, bank: Bank, number: string): Promise<Payee> {
-  if (!BANKS.includes(bank)) throw new TransferError(`振り込める銀行は、${BANKS.join('、')}です。`);
+  if (!banks().includes(bank)) throw new TransferError(`振り込める銀行は、${banks().join('、')}です。`);
   if (!/^\d{7}$/.test(number)) throw new TransferError('口座番号は、7 桁の数字で指定してください。');
-  if (bank === OWN_BANK && number === a.number) throw new TransferError('ご自分の口座には振り込めません。');
+  if (bank === ownBank() && number === a.number) throw new TransferError('ご自分の口座には振り込めません。');
   const name = await nameOf(bank, number);
-  if (!name) throw new TransferError('その番号の口座は、ゲッコー銀行にありません。番号を確かめてください。');
+  if (!name) throw new TransferError(`その番号の口座は、${ownBank()}にありません。番号を確かめてください。`);
   return { payeeId: payeeIdOf(a.userId, bank, number), bank, number, name };
 }
 
@@ -160,8 +161,8 @@ export const cancelTransfer = (id: string) => finish(id, 'CANCELLED');
 
 /** お金を動かす。必ず、持ち主のパスキーの署名を challengeOf で検証した後に呼ぶ。何度呼んでも動くのは 1 回だけ */
 export async function executeTransfer(t: Transfer): Promise<TransferStatus> {
-  const to = t.bank === OWN_BANK ? await accountByNumber(t.number) : undefined;
-  if (t.bank === OWN_BANK && !to) { await finish(t.id, 'FAILED'); return (await getTransfer(t.id))!.status; }
+  const to = t.bank === ownBank() ? await accountByNumber(t.number) : undefined;
+  if (t.bank === ownBank() && !to) { await finish(t.id, 'FAILED'); return (await getTransfer(t.id))!.status; }
   const at = nowJst();
   try {
     await post([{

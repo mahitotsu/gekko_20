@@ -1,10 +1,9 @@
 /** 1 件の取引について、銀行が知っていることを調べる。身に覚えのない支払いや、振込の間違いの相談で使う。不正かどうかは判断しない */
 import { createHash } from 'node:crypto';
-import { SAMPLE_MONTHS, addDays, addMonths, monthOf, todayJst, type Line } from '@gekko/core';
+import { SAMPLE_MONTHS, addDays, addMonths, merchantOf, monthOf, todayJst, type Line } from '@gekko/core';
 import { activityOf } from './activity.ts';
 import type { Account } from './bank.ts';
 import { openCardsOf, readCard, type Card } from './cards.ts';
-import { merchantOf } from './merchants.ts';
 import { readCharge, type Charge } from './payments.ts';
 import { getTransfer, type Transfer } from './transfers.ts';
 

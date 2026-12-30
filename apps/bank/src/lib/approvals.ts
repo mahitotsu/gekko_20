@@ -1,9 +1,9 @@
 /** パスキーで承認する手続きを、振込、カードの発行、停止の解除、カードの支払いで同じ形にそろえる。承認のページと「スマホ」の小窓が使う */
+import { shopNames } from '@gekko/core';
 import { closedText, paymentView, planView, resumeView, transferView, type ApproveView } from '../pages/views.ts';
 import { executePlan, executeResume, getPlan, getResume, planChallenge, readCard, remainingOf, resumeChallenge } from './cards.ts';
 import { now } from './db.ts';
 import { latestOf, type ApprovalKind, type ApprovalStatus } from './latest.ts';
-import { shopNames } from './merchants.ts';
 import { checkChallenge, executeCheck, getCheck } from './payments.ts';
 import { challengeOf, executeTransfer, getTransfer } from './transfers.ts';
 

@@ -1,13 +1,9 @@
 /** お店と商品。すべて架空。価格は税込みの円 */
+import { MERCHANTS } from '@gekko/core';
+
 export interface Product { id: string; shop: string; name: string; price: number; note: string }
 export const MARKET = 'こかげマーケット（ダミー）';
-export const SHOPS = [
-  { id: 'hidamari', name: 'ひだまり日用品店' },
-  { id: 'asatsuyu', name: 'あさつゆ食品' },
-  { id: 'tsukiakari', name: 'つきあかり電器' },
-  { id: 'koharu', name: 'こはる書房' },
-  { id: 'amayadori', name: 'あまやどり薬店' },
-] as const;
+export const SHOPS = MERCHANTS;
 export const shopName = (id: string) => SHOPS.find((s) => s.id === id)?.name ?? id;
 
 const p = (shop: string, id: string, name: string, price: number, note: string): Product => ({ id: `${shop}-${id}`, shop, name, price, note });

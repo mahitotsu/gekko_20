@@ -5,7 +5,7 @@ import { accountOf, balanceOf, linesOf, openAccount, type Account } from './bank
 import { db } from './db.ts';
 import { latestApproval } from './approvals.ts';
 import { audit, createTestTable } from './testing.ts';
-import { OWN_BANK, balanceAfter, cancelTransfer, challengeOf, executeTransfer, getTransfer, markPhone, payeesOf, phoneActive, prepareTransfer, rememberPayee } from './transfers.ts';
+import { balanceAfter, cancelTransfer, challengeOf, executeTransfer, getTransfer, markPhone, ownBank, payeesOf, phoneActive, prepareTransfer, rememberPayee } from './transfers.ts';
 
 const decl = { purpose: '生計費の決済', occupation: '会社員' };
 let n = 0;
@@ -26,7 +26,7 @@ describe('振込', () => {
   it('行内の振込で、両者の残高と明細が合い、相手の名前がそれぞれの明細に出る', async () => {
     const [a, b] = [await person('月光 花子'), await person('星野 太郎')];
     const [x, y] = [await balanceOf(a.accountId), await balanceOf(b.accountId)];
-    const { transfer, balance } = await prepareTransfer(a.userId, { bank: OWN_BANK, number: b.number }, 3000);
+    const { transfer, balance } = await prepareTransfer(a.userId, { bank: ownBank(), number: b.number }, 3000);
     expect([transfer.name, balance]).toEqual(['星野 太郎', x]);
     expect(await balanceOf(a.accountId)).toBe(x); // 用意しただけでは動かない
     expect(await executeTransfer(transfer)).toBe('DONE');
@@ -54,8 +54,8 @@ describe('振込', () => {
     expect((await prepareTransfer(a.userId, { payeeId: p.payeeId }, 100)).transfer.first).toBe(false);
     // 見本の候補は、番号で指定しても初めてとは見なさない
     expect((await prepareTransfer(a.userId, { bank: 'みかづき銀行', number: '2051834' }, 100)).transfer.first).toBe(false);
-    await expect(rememberPayee(a.userId, OWN_BANK, a.number)).rejects.toThrow('ご自分の口座');
-    await expect(rememberPayee(a.userId, OWN_BANK, '0000000')).rejects.toThrow('ありません');
+    await expect(rememberPayee(a.userId, ownBank(), a.number)).rejects.toThrow('ご自分の口座');
+    await expect(rememberPayee(a.userId, ownBank(), '0000000')).rejects.toThrow('ありません');
     await expect(rememberPayee(a.userId, 'みかづき銀行', '12345')).rejects.toThrow('7 桁');
     await expect(rememberPayee(a.userId, '知らない銀行' as never, '1234567')).rejects.toThrow('振り込める銀行');
   });
@@ -145,7 +145,7 @@ describe('振込', () => {
     const a = await person('甲');
     const balance = await balanceOf(a.accountId);
     const bad: [Parameters<typeof prepareTransfer>[1], number, RegExp][] = [
-      [{ bank: OWN_BANK, number: a.number }, 1, /ご自分の口座/], [{ bank: OWN_BANK, number: '0000000' }, 1, /ゲッコー銀行にありません/],
+      [{ bank: ownBank(), number: a.number }, 1, /ご自分の口座/], [{ bank: ownBank(), number: '0000000' }, 1, /ゲッコー銀行にありません/],
       [other, 1_000_001, /100 万円/], [other, 0, /1 円/], [other, 1.5, /1 円/], [{ bank: 'みかづき銀行', number: '123' }, 1, /7 桁/],
       [{ payeeId: 'payee-x' }, 1, /候補にありません/],
     ];
@@ -157,7 +157,7 @@ describe('振込', () => {
   it('候補は、振り込んだ相手が先に、見本が後に並ぶ。目印は人ごとに違い、本人だけが使える', async () => {
     const [a, b] = [await person('甲'), await person('乙')];
     expect((await payeesOf(a.userId)).map((p) => p.name)).toEqual(['星野 太郎', '朝日 ゆう', 'コモレビ不動産']);
-    await executeTransfer((await prepareTransfer(a.userId, { bank: OWN_BANK, number: b.number }, 1)).transfer);
+    await executeTransfer((await prepareTransfer(a.userId, { bank: ownBank(), number: b.number }, 1)).transfer);
     const mine = await payeesOf(a.userId);
     expect(mine.map((p) => p.name)).toEqual(['乙', '星野 太郎', '朝日 ゆう', 'コモレビ不動産']);
     expect((await prepareTransfer(a.userId, { payeeId: mine[0]!.payeeId }, 1)).transfer.number).toBe(b.number);

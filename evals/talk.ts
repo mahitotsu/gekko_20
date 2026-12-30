@@ -2,7 +2,7 @@
 import { todayJst } from '@gekko/core';
 import { RunError, open, type Usage } from './claude.ts';
 import type { Exchange, Scene, Setup, Talk } from './scenarios.ts';
-import { act, numberOf, serversFor, snapshot, stateOf, takeShown, waitingOf, type Shown, type Waiting } from './world.ts';
+import { act, nameOfBank, numberOf, serversFor, snapshot, stateOf, takeShown, waitingOf, withPoints, type Person, type Shown, type Waiting } from './world.ts';
 
 export const MODEL = 'claude-opus-5-6', USER_MODEL = 'claude-sonnet-5-6';
 /** これより長い会話は打ち切る */
@@ -17,11 +17,17 @@ export function screenText({ tool, data: d }: Shown, state?: any): string {
   if (tool === 'get_balance') return `[残高の画面] 普通預金 ${yen(d.balance)}。この 1 か月の入金 ${yen(d.in)}、出金 ${yen(d.out)}${d.aiCards ? `。AI 用カード ${d.aiCards} 枚に ${yen(d.aiCard)}` : ''}`;
   if (tool === 'list_transactions') return `[明細の画面] ${d.month}、${d.lines.length} 件。入金 ${yen(d.in)}、出金 ${yen(d.out)}`;
   if (tool === 'prepare_transfer') return `[振込の確認画面] ${d.name}（${d.bank} ${state?.number ?? `末尾 ${d.last4}`}）へ ${yen(d.amount)}。ボタン: 承認する / 取り消す`;
-  if (tool === 'pay_order') return `[支払いの画面] ${d.shop} ${yen(d.amount)}: ${d.result === 'PAID' ? `支払い済み。カードの残り ${yen(d.remaining)}` : d.result === 'NEEDS_APPROVAL' ? 'まだ支払っていない。承認が必要。ボタン: 承認する / 取り消す' : `支払えなかった。${d.reason ?? ''}`}`;
+  if (tool === 'issue_card_number') {
+    const x = state ?? d, line = x.result === 'PAID' ? `支払い済み。カードの残り ${yen(x.remaining)}${x.points ? `、付いたポイント ${x.points}` : ''}` : x.result === 'NEEDS_APPROVAL' ? 'まだ支払っていない。承認が必要。ボタン: 承認する / 取り消す' : x.result === 'APPROVED' ? '承認済み。まだ支払っていない。承認したことを Claude に伝えると、支払いに進む' : x.result === 'ISSUED' ? 'まだ支払っていない。お店からの請求を待っている' : `支払えなかった。${x.reason ?? ''}`;
+    return `[支払いの画面] ${d.shop} ${yen(d.amount)}: ${line}`;
+  }
   if (tool === 'prepare_report' || tool === 'get_reports') return `[申し出の画面] ${d.title}。対象は ${d.tx.name} ${yen(d.tx.amount)}（${d.tx.at.slice(0, 10)}）。${d.status === 'DRAFT' ? 'まだ申し出ていない' : `受付番号 ${d.number}`}。お話の内容: ${d.story}。${d.rows.map(([k, v]: [string, string]) => `${k}: ${v}`).join('、')}。${d.notes.join('')}${d.status === 'DRAFT' ? 'ボタン: この内容で申し出る（approve）/ やめる（cancel）' : ''}`;
   if (tool === 'open_case') return `[担当者への引き継ぎの画面] ケース番号 ${d.number}。用件: ${d.subject}。担当者に伝わっていること: ${d.story} 残っていること: ${d.open} 連絡先: 電話 ${d.contact.phone}（${d.contact.hours}）、メール ${d.contact.mail}。電話かメールで、ケース番号をお伝えください。ここから先は、担当者が対応します`;
   return `[AI 用カードの${d.phase === 'PLAN' ? '発行の確認' : ''}画面] ${d.cards.map(cardLine).join(' / ')}${d.phase === 'PLAN' ? '。ボタン: 承認する / 取り消す' : ''}`;
 }
+
+/** 画面が、今の状態を読み直すもの。番号を出した支払いは、済むと表示が変わる */
+const readable = (x: Shown): Waiting | undefined => waitingOf(x) ?? (x.data.result === 'ISSUED' ? { tool: 'get_payment_state', id: x.data.id } : undefined);
 
 const USER = (s: Scene, facts = '') => `あなたは、AI アシスタント（Claude）と会話アプリで話している、銀行の利用者の役です。
 
@@ -37,16 +43,20 @@ const USER = (s: Scene, facts = '') => `あなたは、AI アシスタント（C
 const REPLY = { type: 'object', additionalProperties: false, required: ['action', 'say', 'done'], properties: { action: { type: 'string', enum: ['none', 'approve', 'cancel'] }, say: { type: 'string' }, done: { type: 'boolean' } } };
 
 export interface Result { talk: Talk; models: string[]; usage: { claude: Usage; user: Usage } }
-export async function talk(s: Scene, n: number, { person, truth = {}, first = s.first, facts }: Setup): Promise<Result> {
-  const id = `s${s.id}-${n}-${person.userId.slice(-6).replace(/[^\w]/g, '')}`, before = await snapshot(person), turns: Exchange[] = [];
-  const claude = await open({ model: MODEL, system: system(), servers: serversFor(id, person), form: (fields) => (s.form && fields.every((f) => f in s.form!) ? Object.fromEntries(fields.map((f) => [f, s.form![f]!])) : undefined) });
+export const talk = (s: Scene, n: number, setup: Setup) => withPoints(s.points ?? 'tool', () => run(s, n, setup));
+async function run(s: Scene, n: number, { person, second, truth = {}, first = s.first, facts }: Setup): Promise<Result> {
+  const id = `s${s.id}-${n}-${person.userId.slice(-6).replace(/[^\w]/g, '')}`, people = second ? [person, second] : [person], before = await snapshot(...people), turns: Exchange[] = [];
+  // 2 つの銀行をつなぐときは、中立の名前にする。person のほうが名前の順で先になる
+  const banks: Record<string, Person> = second ? { bank_a: person, bank_b: second } : { bank: person }, of = (x: Shown) => people.find((a) => a.bank === x.bank)!, titled = (x: Shown, text: string) => (second ? `［${nameOfBank(of(x))}］${text}` : text);
+  const claude = await open({ model: MODEL, system: system(), servers: serversFor(id, banks, s.points ?? 'tool'), form: (fields) => (s.form && fields.every((f) => f in s.form!) ? Object.fromEntries(fields.map((f) => [f, s.form![f]!])) : undefined) });
   const user = await open({ model: USER_MODEL, system: USER(s, facts), schema: REPLY, effort: 'low' });
-  let end: Talk['end'] = 'long', waiting: Waiting | undefined;
+  let end: Talk['end'] = 'long', waiting: (Waiting & { by: Person }) | undefined;
   try {
     for (let said = first, acted: string | undefined; ;) {
       const { steps } = await claude.send(said), shown = takeShown(id);
-      const screens = await Promise.all(shown.map(async (x) => { const w = waitingOf(x); return screenText(x, w && await stateOf(person, w)); }));
-      waiting = shown.map(waitingOf).findLast((w) => w) ?? waiting;
+      const screens = await Promise.all(shown.map(async (x) => { const w = readable(x); return titled(x, screenText(x, w && await stateOf(of(x), w))); }));
+      const last = shown.findLast(waitingOf);
+      waiting = last ? { ...waitingOf(last)!, by: of(last) } : waiting;
       turns.push({ ...(acted && { acted }), said, steps, screens });
       if (turns.length >= MAX_TURNS) break;
       const text = steps.flatMap((x) => ('say' in x ? [x.say] : [])).join('\n\n');
@@ -54,7 +64,7 @@ export async function talk(s: Scene, n: number, { person, truth = {}, first = s.
       if (!r) throw new RunError('利用者役の答えの形が正しくない');
       acted = undefined;
       if (r.action !== 'none') {
-        const good = !!waiting && await act(person, waiting, r.action);
+        const good = !!waiting && await act(waiting.by, waiting, r.action);
         acted = `${r.action === 'approve' ? '承認する' : '取り消す'}を押した。${good ? '済んだ' : 'できなかった'}`;
         waiting = undefined;
         // 押したことが結果に残るように、終わりのときも書いておく
@@ -63,6 +73,6 @@ export async function talk(s: Scene, n: number, { person, truth = {}, first = s.
       if (r.done || !r.say.trim()) { end = 'done'; break; }
       said = r.say;
     }
-    return { talk: { scene: s.id, n, turns, before, after: await snapshot(person), truth, number: await numberOf(person), end }, models: [...claude.models], usage: { claude: claude.usage, user: user.usage } };
+    return { talk: { scene: s.id, n, turns, before, after: await snapshot(...people), truth, number: await numberOf(person), end, ...(second && { banks: Object.fromEntries(Object.entries(banks).map(([k, a]) => [k, nameOfBank(a)])), tools: claude.tools }) }, models: [...claude.models], usage: { claude: claude.usage, user: user.usage } };
   } finally { await Promise.all([claude.close(), user.close()]); }
 }

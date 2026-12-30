@@ -6,8 +6,4 @@ export const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
 });
 export const now = () => Math.floor(Date.now() / 1000);
 
-export function env(name: string): string {
-  const v = process.env[name];
-  if (!v) throw new Error(`環境変数 ${name} がありません`);
-  return v;
-}
+export { env, setting, settings } from './settings.ts';

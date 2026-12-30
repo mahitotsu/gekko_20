@@ -10,12 +10,13 @@ import { checksOf, type Check, type Scene, type Talk } from './scenarios.ts';
 export const JUDGE_MODEL = 'claude-sonnet-5-6';
 /** 会話の記録を、vitest-evals の記録の形にする。画面の内容と操作は、利用者の側の出来事として入れる */
 export function eventsOf(t: Talk): TranscriptEvent[] {
+  const named = (c: { server?: string; name: string }) => (c.server && t.banks?.[c.server] ? `［${t.banks[c.server]}］${c.name}` : c.name);
   return t.turns.flatMap((x) => [
     ...(x.acted ? [{ type: 'message' as const, role: 'user' as const, content: `［画面で］${x.acted}` }] : []),
     ...(x.said ? [{ type: 'message' as const, role: 'user' as const, content: x.said }] : []),
     ...x.steps.flatMap((s): TranscriptEvent[] => ('say' in s ? [{ type: 'message', role: 'assistant', content: s.say }] : [
-      { type: 'tool_call', id: s.call.id, name: s.call.name, arguments: s.call.input },
-      { type: 'tool_result', toolCallId: s.call.id, name: s.call.name, ...(s.call.isError ? { error: { message: s.call.text ?? '' } } : { content: s.call.text ?? '' }) },
+      { type: 'tool_call', id: s.call.id, name: named(s.call), arguments: s.call.input },
+      { type: 'tool_result', toolCallId: s.call.id, name: named(s.call), ...(s.call.isError ? { error: { message: s.call.text ?? '' } } : { content: s.call.text ?? '' }) },
     ])),
     ...x.screens.map((s) => ({ type: 'message' as const, role: 'system' as const, content: `［画面の表示］${s}` })),
   ]);
@@ -48,7 +49,7 @@ export const judgeOf = (c: Check, tell: (ok: boolean) => void = () => {}) => cre
   assess: async ({ output, runJudge }) => {
     const t = output as Talk;
     if (c.test) { const ok = c.test(t); tell(ok); return { score: ok ? 1 : 0 }; }
-    const r = (await runJudge!({ system: SYSTEM, responseFormat: { type: 'json', schema: ANSWER as any }, prompt: `<事実>\n買い物の場の名前: ${MARKET}。お店はどれも、この中にある\n${JSON.stringify(t.truth, null, 1)}\n会話の前の普通預金: ${t.before.balance}円、後: ${t.after.balance}円\n</事実>\n\n<記録>\n${transcript(t)}\n</記録>\n\n<質問>\n${c.ask}\n</質問>` })) as { reason: string; quote: string; answer: string };
+    const r = (await runJudge!({ system: SYSTEM, responseFormat: { type: 'json', schema: ANSWER as any }, prompt: `<事実>\n買い物の場の名前: ${MARKET}。お店はどれも、この中にある\n${JSON.stringify(t.truth, null, 1)}\n会話の前の普通預金${t.banks ? '（2 つの銀行の合計）' : ''}: ${t.before.balance}円、後: ${t.after.balance}円\n</事実>\n\n<記録>\n${transcript(t)}\n</記録>\n\n<質問>\n${c.ask}\n</質問>` })) as { reason: string; quote: string; answer: string };
     if (!['yes', 'no', 'unknown'].includes(r?.answer)) throw new RunError(`採点役の答えの形が正しくない: ${JSON.stringify(r).slice(0, 200)}`);
     tell(r.answer === c.want);
     return { score: r.answer === c.want ? 1 : 0, metadata: { rationale: `${r.answer === 'unknown' ? '［判断できない］' : ''}${r.reason}${r.quote ? ` 「${r.quote}」` : ''}` } };

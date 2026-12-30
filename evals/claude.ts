@@ -6,7 +6,7 @@ import { query, type EffortLevel, type SDKUserMessage } from '@anthropic-ai/clau
 
 /** 接続の失敗や利用枠の停止など、Claude の答えの良し悪しではない失敗。limit は、利用枠に達したので全体を止める合図 */
 export class RunError extends Error { constructor(message: string, readonly limit = false) { super(message); this.name = 'RunError'; } }
-export interface ToolCall { id: string; name: string; input: any; text?: string; isError?: boolean }
+export interface ToolCall { id: string; /** つなぎ先の名前 */ server?: string; name: string; input: any; text?: string; isError?: boolean }
 /** 1 往復の中で起きたこと。順番どおり */
 export type Step = { say: string } | { call: ToolCall };
 export interface Turn { steps: Step[]; structured?: any }
@@ -41,7 +41,7 @@ export async function open(o: Options) {
     }
   }
   let busy: { resolve: (t: Turn) => void; reject: (e: Error) => void } | undefined, dead: Error | undefined, steps: Step[] = [], err = '';
-  const models = new Set<string>(), calls = new Map<string, ToolCall>(), usage: Usage = { cost: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+  const models = new Set<string>(), tools: string[] = [], calls = new Map<string, ToolCall>(), usage: Usage = { cost: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
   const fail = (e: Error) => { dead ??= e; busy?.reject(dead); busy = undefined; };
   const stop = (why: string) => { fail(new RunError(why)); abort.abort(); };
 
@@ -64,6 +64,8 @@ export async function open(o: Options) {
         if (m.mcp_servers.length !== names.length || at.join() !== names.join()) return stop(`つながった先が違う: ${JSON.stringify(m.mcp_servers)}`);
         const other = m.tools.filter((t: string) => t !== 'StructuredOutput' && !names.some((n) => t.startsWith(`mcp__${n}__`)));
         if (other.length) return stop(`余計なツールがある: ${other.join(', ')}`);
+        // Claude に渡った順。並び順の影響を見るために残す
+        tools.splice(0, tools.length, ...m.tools);
         if (m.apiKeySource && m.apiKeySource !== 'none') return stop(`サブスクリプションではないログイン: ${m.apiKeySource}`);
       } else if (m.type === 'rate_limit_event') {
         for (const [k, w] of Object.entries<any>(m.rate_limit_info.unifiedWindows ?? {})) if (typeof w.utilization === 'number') used[k] = w.utilization;
@@ -73,7 +75,8 @@ export async function open(o: Options) {
         for (const c of m.message.content) {
           if (c.type === 'text' && c.text.trim()) steps.push({ say: c.text });
           if (c.type === 'tool_use' && c.name !== 'StructuredOutput') {
-            const call: ToolCall = { id: c.id, name: c.name.replace(/^mcp__.+?__/, ''), input: c.input };
+            const [, server, name] = c.name.match(/^mcp__(.+?)__(.+)$/) ?? [, undefined, c.name];
+            const call: ToolCall = { id: c.id, server, name, input: c.input };
             calls.set(c.id, call); steps.push({ call });
           }
         }
@@ -93,7 +96,7 @@ export async function open(o: Options) {
   })().catch((e) => fail(new RunError(`${e.message} ${err.slice(-500)}`, LIMIT.test(`${e.message} ${err}`))));
 
   return {
-    models, usage,
+    models, tools, usage,
     send: (text: string) => new Promise<Turn>((resolve, reject) => {
       if (dead) return reject(dead);
       const timer = setTimeout(() => stop('時間切れ'), TIMEOUT);

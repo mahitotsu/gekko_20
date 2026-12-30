@@ -1,4 +1,6 @@
+import { brand } from '../lib/brand.ts';
 import { OCCUPATIONS, PURPOSES } from '../lib/opening.ts';
+import { dress } from '../lib/look.ts';
 import gecko from '../../dist/gecko.svg.txt';
 import theme from '../../dist/theme.css.txt';
 import type { ApproveView } from './views.ts';
@@ -6,17 +8,17 @@ import type { ApproveView } from './views.ts';
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 const DEMO = 'ダミー（実在しません）';
-const bar = `<div class="bar"><span>ゲッコー銀行</span><span>${DEMO}</span></div>`;
-const moon = `<div class="moon">${gecko}</div>`;
+const bar = () => `<div class="bar"><span>${brand().name}</span><span>${DEMO}</span></div>`;
+const moon = () => `<div class="moon">${dress(gecko)}</div>`;
 /** 夜空に用件を大きく出す見出し。amount があれば、金額を主役にする。prefix は、何の金額かを添える語 */
-const sky = (heading: string, amount?: number, id = 'heading', prefix = '') => `<header class="sky${amount === undefined ? '' : ' pay'}">${bar}${moon}<div><h1 tabindex="-1" id="${id}">${esc(heading)}</h1>${
+const sky = (heading: string, amount?: number, id = 'heading', prefix = '') => `<header class="sky${amount === undefined ? '' : ' pay'}">${bar()}${moon()}<div><h1 tabindex="-1" id="${id}">${esc(heading)}</h1>${
   amount === undefined ? '' : `<div class="n"><span id="prefix">${esc(prefix)}</span><span id="amount">${amount.toLocaleString('ja-JP')}</span><small>円</small></div>`}</div></header>`;
 
 /** スマートフォンアプリの形。後でホーム画面に追加して使うときも、同じ URL と同じ画面を使う */
 const layout = (title: string, header: string, body: string, over = '') => `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} - ゲッコー銀行（ダミー）</title><link rel="icon" type="image/svg+xml" href="/assets/logo.svg"><style>
-${theme}
+<title>${esc(title)} - ${brand().name}（ダミー）</title><link rel="icon" type="image/svg+xml" href="/assets/logo.svg"><style>
+${dress(theme)}
 </style></head><body><div class="app">${header}<main>${body}</main>${over}</div></body></html>`;
 const MSG = '<p id="msg" role="status"></p>';
 
@@ -32,7 +34,7 @@ document.addEventListener('click',(e)=>{if(!e.target.closest('[data-close]'))ret
 ${js}</script>`;
 const closeButton = (label: string) => `<button type="button" class="sub" data-close>${label}</button>`;
 
-export const loginPage = (uid: string, clientName: string) => layout('接続', sky(`${clientName} をゲッコー銀行に接続します`), `
+export const loginPage = (uid: string, clientName: string) => layout('接続', sky(`${clientName} を${brand().name}に接続します`), `
 <section><p>接続すると、会話の中で残高や明細を見たり、振込や AI 用カードを用意したりできます。振込は毎回、AI 用カードは発行するときと、決めた額を超えて払うときに、あなたのパスキーで承認します。</p>
 <p class="fine">技術検証用のダミーです。本物の個人情報は入力しないでください。初めての方は、口座の開設（申告、模擬の本人確認、パスキーの登録）に進んでください。</p>
 <div class="dock">${MSG}<button id="login">パスキーでログインして接続</button>
@@ -131,14 +133,14 @@ export const phonePage = () => {
   return layout('スマホ', sky('承認の通知を待っています', undefined, 'waiting'), `
 <section id="standby"><p>Claude の会話で振込や AI 用カードを用意すると、ここに通知が届きます。</p><p id="news" role="status"></p><p id="ring" class="fine"></p>
 <div class="dock"><button type="button" id="allow" hidden>パソコンの通知を許可する</button></div></section>`,
-  `<button type="button" id="notice" hidden><b>ゲッコー銀行</b><span>承認をお願いします</span></button><div id="sheet" role="dialog" aria-labelledby="heading" hidden></div>
+  `<button type="button" id="notice" hidden><b>${brand().name}</b><span>承認をお願いします</span></button><div id="sheet" role="dialog" aria-labelledby="heading" hidden></div>
 <template id="approval">${a.header}<main>${a.body}</main></template>${script(`${APPROVE_JS}
 const $=(s)=>document.querySelector(s),sheet=$('#sheet'),notice=$('#notice'),behind=[$('.app>header'),$('.app>main')];
 const CALL='通知が届いています。押すと、内容を確かめて承認できます。';
 const WHY={CANCELLED:'会話で取り消されました。お金は動いていません。',EXPIRED:'承認の期限が切れました。お金は動いていません。',FAILED:'実行できませんでした。お金は動いていません。',DONE:'ほかの画面で承認されました。'};
 // now は承認待ちの手続き。paid は、済んだ結果を見せている間
 let now,done,open=false,paid=false,working=false,beat=0,failed=0,toast;
-const title=(t)=>{document.title=t+' - ゲッコー銀行（ダミー）'},news=(t)=>{$('#news').textContent=t};
+const title=(t)=>{document.title=t+' - ${brand().name}（ダミー）'},news=(t)=>{$('#news').textContent=t};
 // 小窓が裏に隠れていても気づけるように、パソコンの通知も出す
 const RING={granted:'小窓がほかの窓の裏にあっても、パソコンの通知でお知らせします。小窓を閉じている間は届きません。',default:'いまは、小窓が見えている間しか届きません。パソコンの通知を許可すると、ほかの窓の裏にあっても届きます。',
 denied:'パソコンの通知が止められているため、小窓が見えている間しか届きません。アドレス欄の左の印から、通知を許可してください。'};
@@ -146,7 +148,7 @@ const allowed=()=>globalThis.Notification?.permission??'denied';
 const ring=()=>{const p=allowed();$('#allow').hidden=p!=='default';if($('#ring').textContent!==RING[p])$('#ring').textContent=RING[p]};
 const ask=()=>globalThis.Notification?.requestPermission().then(ring,()=>{});
 const hush=()=>{toast?.close();toast=undefined};
-const call=()=>{hush();if(allowed()!=='granted'||document.hasFocus())return;try{toast=new Notification('ゲッコー銀行（ダミー）',{body:'承認をお願いします',tag:'gekko-approval',renotify:true,requireInteraction:true,icon:'/assets/logo.svg'});toast.onclick=()=>{window.focus();up()}}catch{}};
+const call=()=>{hush();if(allowed()!=='granted'||document.hasFocus())return;try{toast=new Notification('${brand().name}（ダミー）',{body:'承認をお願いします',tag:'gekko-approval',renotify:true,requireInteraction:true,icon:'/assets/logo.svg'});toast.onclick=()=>{window.focus();up()}}catch{}};
 addEventListener('pagehide',hush);
 $('#allow').onclick=ask;ring();
 if(location.hash==='#registered'){news('この端末を登録しました。');history.replaceState(null,'',location.pathname);if(allowed()==='default')ask()}

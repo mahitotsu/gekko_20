@@ -122,10 +122,11 @@ export async function assertNameFree(name: string, userId: string): Promise<void
 }
 
 /** 口座を開き、見本の明細を入れる。途中で止まっても、もう一度呼べば続きから終わらせる */
-export async function openAccount(userId: string, person: Person, declaration: Declaration, testName: string): Promise<Account> {
+/** newId は、試験で見本の明細をそろえるためのもの。見本は、口座の ID で決まる */
+export async function openAccount(userId: string, person: Person, declaration: Declaration, testName: string, newId: () => string = randomUUID): Promise<Account> {
   let a = await readAccount(userId);
   for (let attempt = 0; !a; attempt++) {
-    const accountId = randomUUID();
+    const accountId = newId();
     const number = String(randomInt(1_000_000, 10_000_000));
     const item: Account = { userId, accountId, number, status: 'OPENING', openedOn: todayJst(), openedAt: nowJst(), person, declaration, testName };
     const fresh = { TableName: T(), ConditionExpression: 'attribute_not_exists(pk)' };

@@ -8,17 +8,18 @@ import { latestApproval } from '../lib/approvals.ts';
 import { accountOf, balanceOf, linesOf, type Account } from '../lib/bank.ts';
 import { openCardsOf, remainingOf } from '../lib/cards.ts';
 import { env } from '../lib/db.ts';
-import { GUIDE, guideText } from '../lib/guide.ts';
+import { guide, guideText } from '../lib/guide.ts';
 import { fromResponse, toRequest, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
 import { approvalFact, cardFact, factsText } from '../lib/notices.ts';
 import { reportFacts } from '../lib/reports.ts';
-import { BANKS, MAX_AMOUNT, TransferError, balanceAfter, cancelTransfer, getTransfer, payeesOf, phoneActive, prepareTransfer, rememberPayee, type Bank, type Payee, type Transfer, type TransferStatus } from '../lib/transfers.ts';
+import { MAX_AMOUNT, TransferError, balanceAfter, banks, cancelTransfer, getTransfer, payeesOf, phoneActive, prepareTransfer, rememberPayee, type Bank, type Payee, type Transfer, type TransferStatus } from '../lib/transfers.ts';
 import { addDays, addMonths, lastDayOf, monthOf, nowJst, todayJst, SAMPLE_MONTHS } from '@gekko/core';
 import { registerAiCard } from './ai-card.ts';
 import { registerCases } from './cases.ts';
 import { registerReports } from './reports.ts';
-import { BALANCE, SCREENS, TRANSACTIONS, TRANSFER, screenOf } from './screens.ts';
-import icon from '../../dist/icon.txt';
+import { brand } from '../lib/brand.ts';
+import { iconUrl } from '../lib/look.ts';
+import { screenOf, screens } from './screens.ts';
 
 const issuer = env('ISSUER').replace(/\/$/, '');
 const resource = env('RESOURCE');
@@ -29,7 +30,7 @@ const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: f
 
 const yen = (n: number) => `${n.toLocaleString('ja-JP')}円`;
 const error = (text: string) => ({ isError: true, content: [{ type: 'text' as const, text }] });
-const NO_ACCOUNT = '口座がまだありません。コネクタの設定でゲッコー銀行を一度切断し、もう一度接続すると、口座開設に進めます。';
+const noAccount = () => `口座がまだありません。コネクタの設定で${brand().name}を一度切断し、もう一度接続すると、口座開設に進めます。`;
 const sums = (xs: Sum[]) => xs.map((c) => `${c.category} ${yen(c.amount)}`).join('、') || 'なし';
 /** 合計に何を入れ、何を入れていないか。当てはまるものだけを書く */
 const totalsText = (t: Totals) => [
@@ -55,13 +56,13 @@ const viewDomain = `${createHash('sha256').update(resource).digest('hex').slice(
 
 function build(ctx: McpRequestContext): McpServer {
   const userId = ctx.authInfo!.extra!.sub as string;
-  const server = new McpServer({ name: 'gekko-bank', title: 'ゲッコー銀行（ダミー）', version: '0.1.0', icons: [{ src: icon, mimeType: 'image/png', sizes: ['128x128'] }] }, {
+  const server = new McpServer({ name: brand().short, title: `${brand().name}（ダミー）`, version: '0.1.0', icons: [{ src: iconUrl(), mimeType: 'image/png', sizes: ['128x128'] }] }, {
     // ツールも画面も動いている間に変わらないので、変更の通知は出さない
     capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
   });
 
   const page = (uri: string, text: string) => ({ contents: [{ uri, mimeType: RESOURCE_MIME_TYPE, text, _meta: { ui: { prefersBorder: true, domain: viewDomain } } }] });
-  for (const { title, uri, html } of SCREENS) registerAppResource(server, title, uri, { mimeType: RESOURCE_MIME_TYPE }, async () => page(uri, html));
+  for (const { title, uri, html } of Object.values(screens())) registerAppResource(server, title, uri, { mimeType: RESOURCE_MIME_TYPE }, async () => page(uri, html));
   server.registerResource('前の版の画面', new ResourceTemplate('ui://gekko/{file}', { list: undefined }), { mimeType: RESOURCE_MIME_TYPE }, async (uri) => {
     const s = screenOf(uri.href);
     if (!s) throw new Error('その画面はありません');
@@ -73,10 +74,10 @@ function build(ctx: McpRequestContext): McpServer {
     description: 'ログイン中の利用者の、普通預金の残高と、この 1 か月の残高の動き、入出金の合計を調べ、画面に出す。AI 用カードに取り分けたお金は残高に含まず、別に伝える。ダミー銀行なので実際のお金ではない。',
     inputSchema: {},
     annotations: READ_ONLY,
-    _meta: { ui: { resourceUri: BALANCE } },
+    _meta: { ui: { resourceUri: screens().balance.uri } },
   }, async () => {
     const a = await accountOf(userId);
-    if (!a) return error(NO_ACCOUNT);
+    if (!a) return error(noAccount());
     const asOf = nowJst();
     const today = asOf.slice(0, 10);
     const from = addMonths(today, -1);
@@ -108,7 +109,7 @@ function build(ctx: McpRequestContext): McpServer {
   /** 1 か月分の明細。返せないときは、利用者に見せる理由を返す */
   const readMonth = async (wanted: string | undefined, direction: Direction) => {
     const a = await accountOf(userId);
-    if (!a) return NO_ACCOUNT;
+    if (!a) return noAccount();
     const months = monthsOf(a, todayJst());
     if (wanted && !months.includes(wanted)) return `${wanted} の明細はありません。${months[0]} から ${months.at(-1)} までを指定してください。`;
     const [newest] = wanted ? [] : await linesOf(a.accountId, `${months[0]}-01`, lastDayOf(months.at(-1)!), 1);
@@ -131,7 +132,7 @@ function build(ctx: McpRequestContext): McpServer {
     description: 'ログイン中の利用者の、普通預金の明細を 1 か月分、会話の中の画面に出す。利用者が明細や一覧を見たいと言ったときだけ使う。使いみち、合計、月の比較などの質問に答えるために調べるときは、画面を出さない read_transactions を使う。',
     inputSchema: linesInput,
     annotations: READ_ONLY,
-    _meta: { ui: { resourceUri: TRANSACTIONS } },
+    _meta: { ui: { resourceUri: screens().transactions.uri } },
   }, async ({ month, direction }) => {
     const r = await readMonth(month, direction);
     if (typeof r === 'string') return error(r);
@@ -157,7 +158,7 @@ function build(ctx: McpRequestContext): McpServer {
     inputSchema: z.object({}),
     annotations: READ_ONLY,
   }, async () => {
-    if (!(await accountOf(userId))) return error(NO_ACCOUNT);
+    if (!(await accountOf(userId))) return error(noAccount());
     const ps = (await payeesOf(userId)).slice(0, 50);
     return { content: [{ type: 'text' as const, text: ['利用者には見えていない。目印、名前、銀行の順。金額が分からないときや、相手がここにないときは、ask_transfer で聞く。', ...payeeRows(ps)].join('\n') }] };
   });
@@ -172,7 +173,7 @@ function build(ctx: McpRequestContext): McpServer {
     }),
     annotations: READ_ONLY,
   }, async ({ payeeId, amount }, ctx) => {
-    if (!(await accountOf(userId))) return error(NO_ACCOUNT);
+    if (!(await accountOf(userId))) return error(noAccount());
     const tell = (text: string) => ({ content: [{ type: 'text' as const, text }] });
     const ready = (p: Payee, yenAmount: number) => tell(`利用者が選んだ相手は ${payeeRows([p])[0]}、金額は ${yen(yenAmount)}（${yenAmount}）。振込はまだ用意していない。続けて prepare_transfer を、この payeeId と金額で呼び、確認画面を出す。`);
     const all = await payeesOf(userId);
@@ -214,7 +215,7 @@ function build(ctx: McpRequestContext): McpServer {
       const yenField = { type: 'integer' as const, title: '金額（円）', minimum: 1, maximum: MAX_AMOUNT };
       const question = given ? `${given.name} さん（${given.bank} ${given.number}）に、いくら振り込みますか。` : amount ? `だれに ${yen(amount)}を振り込みますか。` : 'だれに、いくら振り込みますか。';
       return inputRequired({ inputRequests: { transfer: inputRequired.elicit({
-        message: `ゲッコー銀行です。${question}この後、銀行の確認画面が出ます。`,
+        message: `${brand().name}です。${question}この後、銀行の確認画面が出ます。`,
         requestedSchema: { type: 'object', properties: { ...(given ? {} : { payee }), ...(amount ? {} : { amount: yenField }) }, required: [...(given ? [] : ['payee']), ...(amount ? [] : ['amount'])] },
       }) } });
     }
@@ -223,11 +224,11 @@ function build(ctx: McpRequestContext): McpServer {
     if (!isAmount(sum)) return invalid();
     if (!given && answer.content?.payee === OTHER) {
       return inputRequired({ requestState: String(sum), inputRequests: { account: inputRequired.elicit({
-        message: 'ゲッコー銀行です。ほかの相手の口座を教えてください。名前は銀行が調べて、確認画面に出します。',
+        message: `${brand().name}です。ほかの相手の口座を教えてください。名前は銀行が調べて、確認画面に出します。`,
         requestedSchema: {
           type: 'object',
           properties: {
-            bank: { type: 'string', title: '銀行', oneOf: BANKS.map((b) => ({ const: b, title: b })) },
+            bank: { type: 'string', title: '銀行', oneOf: banks().map((b) => ({ const: b, title: b })) },
             number: { type: 'string', title: '口座番号（7 桁）', minLength: 7, maxLength: 7 },
           },
           required: ['bank', 'number'],
@@ -243,12 +244,12 @@ function build(ctx: McpRequestContext): McpServer {
     description: `振込を用意し、宛先と金額の確認画面を出す。この時点ではお金は動かない。利用者が画面から銀行のページを開き、パスキーで承認したときだけ振り込まれる。相手は、payeeId か、bank と accountNumber の組で指定する。金額や相手を推測で埋めず、足りなければ ask_transfer で聞く。振込は承認した時にすぐ実行され、予約や日付の指定はできない。利用者が明日などの日を指定したら、予約できないことを伝え、今振り込むか、その日に改めて頼むかを聞く。日の指定がなければ、すぐに用意する。直したいと言われたら、新しい内容でもう一度呼ぶ（前の承認待ちは、AI 用カードのものも含めて使えなくなる）。`,
     inputSchema: {
       payeeId: z.string().max(40).optional().describe('find_payees か ask_transfer が返した目印（payee- で始まる）'),
-      bank: z.enum(BANKS).optional().describe('候補にない相手の銀行名'),
+      bank: z.enum(banks()).optional().describe('候補にない相手の銀行名'),
       accountNumber: z.string().regex(/^\d{7}$/).optional().describe('候補にない相手の、7 桁の口座番号'),
       amount: z.number().int().min(1).max(MAX_AMOUNT).describe('金額（円）'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    _meta: { ui: { resourceUri: TRANSFER } },
+    _meta: { ui: { resourceUri: screens().transfer.uri } },
   }, async ({ payeeId, bank, accountNumber, amount }) => {
     if (payeeId ? bank || accountNumber : !bank || !accountNumber) return error('相手は、payeeId だけか、bank と accountNumber の両方で指定してください。');
     try {
@@ -263,14 +264,14 @@ function build(ctx: McpRequestContext): McpServer {
     }
   });
 
-  registerAiCard(server, userId, NO_ACCOUNT);
-  registerReports(server, userId, NO_ACCOUNT);
+  registerAiCard(server, userId, noAccount());
+  registerReports(server, userId, noAccount());
   registerCases(server, userId);
 
   server.registerTool('read_guide', {
     title: '使い方を調べる',
-    description: 'ゲッコー銀行でできること、手順、上限、頼み方の例の説明を、画面を出さずに調べる。topic を指定しなければ、話題の一覧を返す。口座の情報は返さない。',
-    inputSchema: z.object({ topic: z.enum(Object.keys(GUIDE) as [string, ...string[]]).optional().describe(`話題。${Object.entries(GUIDE).map(([k, t]) => `${k} は${t.title}`).join('、')}`) }),
+    description: `${brand().name}でできること、手順、上限、頼み方の例の説明を、画面を出さずに調べる。topic を指定しなければ、話題の一覧を返す。口座の情報は返さない。`,
+    inputSchema: z.object({ topic: z.enum(Object.keys(guide()) as [string, ...string[]]).optional().describe(`話題。${Object.entries(guide()).map(([k, t]) => `${k} は${t.title}`).join('、')}`) }),
     annotations: READ_ONLY,
   }, async ({ topic }) => ({ content: [{ type: 'text' as const, text: guideText(topic) }] }));
 
@@ -279,7 +280,7 @@ function build(ctx: McpRequestContext): McpServer {
     title: '口座番号', description: '画面が、利用者自身の口座番号を読む。', inputSchema: {}, annotations: READ_ONLY, _meta: { ui: { visibility: ['app'] } },
   }, async () => {
     const a = await accountOf(userId);
-    if (!a) return error(NO_ACCOUNT);
+    if (!a) return error(noAccount());
     return { content: [{ type: 'text' as const, text: '画面に表示済み。' }], structuredContent: { number: a.number } };
   });
 

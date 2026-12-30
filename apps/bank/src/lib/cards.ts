@@ -5,11 +5,10 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { GetCommand, PutCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { LedgerError, cardNameKey, checkPlan, customer, lastDayFor, nowJst, todayJst, type CardTerms } from '@gekko/core';
+import { LedgerError, MERCHANTS, cardNameKey, checkPlan, customer, lastDayFor, nowJst, shopNames, todayJst, type CardTerms } from '@gekko/core';
 import { StateChangedError, accountOf, balanceOf, post, type TransactItems } from './bank.ts';
 import { db, env, now } from './db.ts';
 import { APPROVAL_TTL, latestCheck, latestOf, latestPut, pendingStatus, type ApprovalStatus } from './latest.ts';
-import { MERCHANTS, shopNames } from './merchants.ts';
 
 /** 利用者にそのまま見せてよい、断りの理由 */
 export class CardError extends Error { constructor(message: string) { super(message); this.name = 'CardError'; } }
