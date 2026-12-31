@@ -65,6 +65,16 @@ export function accountName(app: App, changed: () => void) {
 export interface Branch { code: string; name: string }
 export const place = (b?: Branch) => (b ? `${b.name}（${b.code}） ` : '');
 
+/** 銀行の承認のページを、別のタブで開く */
+export async function openApproval(app: App, url: string) {
+  const r = await app.openLink({ url }).catch(() => ({ isError: true }));
+  $('note').textContent = r.isError ? '銀行のページを開きませんでした。もう一度押すと開けます。' : '銀行のページで承認すると、この画面が変わります。';
+}
+/** 状態を読めない間だけ、案内を出す。ほかの理由で出ている文は消さない */
+export const trouble = (text: string) => (on: boolean) => { if (on) $('error').textContent = text; else if ($('error').textContent === text) $('error').textContent = ''; };
+/** 会話に送れる環境でだけ、送る関数を返す */
+export const sayer = (app: App) => (canSay(app) ? (text: string) => say(app, text) : undefined);
+
 export const canSay = (app: App) => !!app.getHostCapabilities()?.message;
 /** 利用者の発言として会話に送る。送れなければ、手で入力してもらう文を出す */
 export async function say(app: App, text: string): Promise<boolean> {

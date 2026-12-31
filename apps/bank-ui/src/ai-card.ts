@@ -1,4 +1,5 @@
-import { $, bigMoney, canSay, dayLabel, el, errorText, money, place, say, signed, start, type Branch } from './host.ts';
+import { watch, type Watch } from '@gekko/approval-watch';
+import { $, bigMoney, canSay, dayLabel, el, money, openApproval, place, say, sayer, signed, start, trouble, type Branch } from './host.ts';
 
 type PlanStatus = 'PENDING' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSEDED';
 type CardStatus = 'PLANNED' | 'ACTIVE' | 'STOPPED' | 'ENDED' | 'CLOSED';
@@ -33,17 +34,23 @@ const CARD_NOTE: Record<CardStatus, string> = { PLANNED: '', ACTIVE: '', STOPPED
 let c: View | undefined;
 let known = false; // サーバーで今の状態を確かめたか
 let closing = false; // 解約を、もう一度押して確かめているところか
-let timer: ReturnType<typeof setTimeout> | undefined;
-let checking = false;
-const RETRY = 'カードの状態を確かめられません。もう一度試しています。';
-/** 会話にまだ送っていない、承認の結果 */
-let news: string | undefined;
+let w: Watch<View> | undefined;
 
 const app = start<View | Old>('gekko-ai-card', (first) => {
-  c = modern(first); known = closing = false; news = undefined;
+  w?.stop();
+  const old = c = modern(first); known = closing = false;
   // 会話を開き直すと、最初の結果から描き直される。今の状態を読むまで、ボタンは出さない
   render();
-  if (app.getHostCapabilities()?.serverTools) void check();
+  if (app.getHostCapabilities()?.serverTools) w = watch<View>(app, {
+    first: old, read: { name: 'get_card_state', arguments: { id: old.id } },
+    // 発行が済んだ後も、手続きの ID のままで読み直せるので、ID は変えない
+    accept: (next, now) => ({ ...next, id: now.id }),
+    next: (x) => (x.waiting ? 3000 : false),
+    draw: (x) => { if (known && summary(x) !== summary(c!)) closing = false; c = x; known = true; render(); },
+    context: (before, x) => (summary(x) === summary(before) ? undefined : `AI 用カードの今の状態: ${x.phase === 'PLAN' ? PLAN_TITLE[x.status!] : x.cards.map((y) => `「${y.name}」は${STATE[y.status] || '使える'}${y.status === 'CLOSED' ? '' : `、残り ${money(left(y))}`}`).join('。')}。画面に表示済み。`),
+    news: result,
+    say: sayer(app), trouble: trouble('カードの状態を確かめられません。もう一度試しています。'),
+  });
   else $('note').textContent = 'この環境では、画面から手続きに進めません。PC の claude.ai で開いてください。';
 });
 
@@ -125,7 +132,7 @@ function render() {
     : plan ? PLAN_NOTE[x.status!] : one ? CARD_NOTE[one.status] : '1 枚だけの利用を見る、停止を解除する、解約するときは、カードの名前を会話で伝えてください。';
   if (waiting && canSay(app)) $('note').textContent += '承認すると、そのことをこの画面が会話に送ります。';
   if (waiting) {
-    button('main', x.phone ? '通知が届かないときは、別のタブで承認する' : '銀行のページで承認する', () => void approve());
+    button('main', x.phone ? '通知が届かないときは、別のタブで承認する' : '銀行のページで承認する', () => void openApproval(app, x.approveUrl!));
     if (x.phone) $('main').className = 'quiet';
   }
   const stop = (label: string) => { button('main', label, () => void change('stop', active)); $('main').className = 'sub'; };
@@ -140,21 +147,6 @@ function render() {
 }
 
 const summary = (x: View) => x.phase + (x.status ?? '') + x.cards.map((y) => y.status).join();
-const shape = (x: View) => JSON.stringify([summary(x), x.waiting, x.phone, x.cards.map((y) => [y.remaining, y.held, y.uses.map((u) => [u.at, u.held])]), x.approveUrl]);
-async function call(name: string, more: object = {}): Promise<string | undefined> {
-  const r = await app.callServerTool({ name, arguments: { id: c!.id, ...more } });
-  if (r.isError || !r.structuredContent) return errorText(r as Parameters<typeof errorText>[0]);
-  // 発行が済んだ後も、手続きの ID のままで読み直せるので、ID は変えない
-  const next = { ...(r.structuredContent as unknown as View), id: c!.id };
-  const changed = known && summary(next) !== summary(c!);
-  const redraw = !known || shape(next) !== shape(c!);
-  if (changed) news = result(c!, next) ?? news;
-  c = next; known = true;
-  if (changed) closing = false;
-  if (redraw) render();
-  if (changed) await app.updateModelContext({ content: [{ type: 'text', text: `AI 用カードの今の状態: ${next.phase === 'PLAN' ? PLAN_TITLE[next.status!] : next.cards.map((y) => `「${y.name}」は${STATE[y.status] || '使える'}${y.status === 'CLOSED' ? '' : `、残り ${money(left(y))}`}`).join('。')}。画面に表示済み。` }] }).catch(() => {});
-  return undefined;
-}
 
 /** 利用者が承認した後の結果。会話の文が「まだ発行していない」のまま終わらないように、事実だけを送る */
 function result(before: View, x: View): string | undefined {
@@ -166,48 +158,21 @@ function result(before: View, x: View): string | undefined {
   if (before.waiting === 'resume' && x.cards[0]!.status === 'ACTIVE') return `AI 用カード${names}の停止の解除を承認し、使えるようになりました`;
   return undefined;
 }
-async function tell() {
-  const text = news;
-  news = undefined;
-  if (text && canSay(app)) await say(app, text);
-}
 
-async function check() {
-  clearTimeout(timer);
-  if (!c || checking || document.hidden) return;
-  checking = true;
-  let ok = false;
-  try { ok = !(await call('get_card_state')); } catch { /* 下で知らせ、次の回でもう一度試す */ } finally { checking = false; }
-  if (!ok) $('error').textContent = RETRY;
-  else if ($('error').textContent === RETRY) $('error').textContent = '';
-  if (ok) await tell();
-  if (!ok || c.waiting) timer = setTimeout(check, ok ? 3000 : 6000);
-}
-
-/** ボタンを止めて実行し、失敗したら理由を出して戻す */
-async function busy(f: () => Promise<string | undefined>, failed: string) {
-  for (const id of ['main', 'second']) $<HTMLButtonElement>(id).disabled = true;
+/** ボタンを止めて実行し、断られたら理由を出して戻す */
+async function press(name: string, more: object, failed: string, then?: (x: View) => string | undefined) {
+  const buttons = [$<HTMLButtonElement>('main'), $<HTMLButtonElement>('second')];
+  for (const b of buttons) b.disabled = true;
   $('error').textContent = '';
-  const why = await f().catch(() => failed);
+  const why = await w!.act({ name, arguments: { id: c!.id, ...more } }, { failed, say: then });
+  for (const b of buttons) b.disabled = false;
   if (why) { render(); $('error').textContent = why; }
   return !why;
 }
 /** 画面に出ているカードだけを、ID で指して変える。作り直した別のカードには触れない */
-const change = (action: 'stop' | 'close', cards: Card[]) => busy(() => call('change_card', { cards: cards.map((x) => x.id), action }), action === 'stop' ? '停止できませんでした。もう一度お試しください。' : '解約できませんでした。もう一度お試しください。');
-
+const change = (action: 'stop' | 'close', cards: Card[]) => press('change_card', { cards: cards.map((x) => x.id), action }, action === 'stop' ? '停止できませんでした。もう一度お試しください。' : '解約できませんでした。もう一度お試しください。');
 async function resume() {
-  if (!(await busy(() => call('prepare_card_resume', { card: c!.cards[0]!.id }), '用意できませんでした。もう一度お試しください。'))) return;
-  if (!c!.phone) await approve();
-  void check();
+  if (await press('prepare_card_resume', { card: c!.cards[0]!.id }, '用意できませんでした。もう一度お試しください。') && !c!.phone && c!.approveUrl) await openApproval(app, c!.approveUrl);
 }
-async function approve() {
-  if (!c?.approveUrl) return;
-  const r = await app.openLink({ url: c.approveUrl }).catch(() => ({ isError: true }));
-  $('note').textContent = r.isError ? '銀行のページを開きませんでした。もう一度押すと開けます。' : '銀行のページで承認すると、この画面が変わります。';
-}
-async function revise() {
-  // 取り消しと承認が重なり、先に発行されていたときは、直す話に進まない
-  if (await busy(() => call('cancel_ai_card'), '取り消せませんでした。もう一度お試しください。') && c!.status === 'CANCELLED' && canSay(app)) await say(app, 'AI 用カードの条件を直したい');
-  else await tell();
-}
-document.addEventListener('visibilitychange', () => { if (!document.hidden) void check(); });
+// 取り消しと承認が重なり、先に発行されていたときは、直す話に進まない
+const revise = () => press('cancel_ai_card', {}, '取り消せませんでした。もう一度お試しください。', (x) => (x.status === 'CANCELLED' ? 'AI 用カードの条件を直したい' : undefined));

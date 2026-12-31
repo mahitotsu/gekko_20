@@ -32,6 +32,7 @@
     "@modelcontextprotocol/server": "^2.6.0",
     "@simplewebauthn/browser": "^14.2.0",
     "@simplewebauthn/server": "^14.2.1",
+    "@tanstack/query-core": "5.108.7",
     "aws-cdk-lib": "^2.279.0",
     "constructs": "^10.8.1",
     "jose": "^6.3.1",

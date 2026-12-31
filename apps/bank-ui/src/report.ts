@@ -1,4 +1,5 @@
-import { $, bigMoney, canSay, dayLabel, el, errorText, money, say, start } from './host.ts';
+import { watch, type Watch } from '@gekko/approval-watch';
+import { $, bigMoney, canSay, dayLabel, el, money, sayer, start, trouble } from './host.ts';
 
 type Status = 'DRAFT' | 'CANCELLED' | 'RECEIVED' | 'INVESTIGATING' | 'REFUNDED' | 'CLOSED' | 'WITHDRAWN';
 interface Report {
@@ -18,14 +19,21 @@ const at = (x: string) => `${dayLabel(x)} ${x.slice(11, 16)}`;
 
 let r: Report | undefined;
 let known = false; // サーバーで今の状態を確かめたか
-let timer: ReturnType<typeof setTimeout> | undefined;
-let busy = false;
-const RETRY = '申し出の状態を確かめられません。もう一度試しています。';
+let w: Watch<Report> | undefined;
 
 const app = start<Report>('gekko-report', (first) => {
+  w?.stop();
   r = first; known = false;
   render();
-  if (app.getHostCapabilities()?.serverTools) void check();
+  if (app.getHostCapabilities()?.serverTools) w = watch<Report>(app, {
+    first, read: { name: 'get_report_state', arguments: { id: first.id } },
+    accept: (next, now) => ({ ...next, more: now.more }),
+    // 担当者の対応は急には進まないので、受け付けた後はゆっくり読み直す
+    next: (x) => (STEP[x.status] === 3 || x.status === 'CANCELLED' || x.status === 'WITHDRAWN' ? false : x.status === 'DRAFT' ? 5000 : 15000),
+    draw: (x) => { r = x; known = true; render(); },
+    context: (before, x) => (x.status === before.status ? undefined : `${x.tx.name} ${money(x.tx.amount)} の申し出: ${TITLE[x.status]}。${x.number ? `受付番号は ${x.number}。` : ''}画面に表示済み。`),
+    say: sayer(app), trouble: trouble('申し出の状態を確かめられません。もう一度試しています。'),
+  });
   else if (first.status === 'DRAFT') $('error').textContent = 'この環境では、画面から申し出られません。PC の claude.ai で開いてください。';
 });
 
@@ -55,44 +63,15 @@ function render() {
   $('more').textContent = `ほかに ${x.more} 件の申し出があります。`;
 }
 
-async function call(name: 'get_report_state' | 'submit_report' | 'cancel_report'): Promise<string | undefined> {
-  const a = await app.callServerTool({ name, arguments: { id: r!.id } });
-  if (a.isError || !a.structuredContent) return errorText(a as Parameters<typeof errorText>[0]);
-  const next = a.structuredContent as unknown as Report, changed = known && next.status !== r!.status;
-  r = { ...next, more: r!.more }; known = true;
-  render();
-  if (changed) await app.updateModelContext({ content: [{ type: 'text', text: `${r.tx.name} ${money(r.tx.amount)} の申し出: ${TITLE[r.status]}。${r.number ? `受付番号は ${r.number}。` : ''}画面に表示済み。` }] }).catch(() => {});
-  return undefined;
-}
-
-async function check() {
-  clearTimeout(timer);
-  if (!r || busy || document.hidden) return;
-  busy = true;
-  let bad: string | undefined;
-  try { bad = await call('get_report_state'); } catch { bad = '-'; } finally { busy = false; }
-  if (bad) $('error').textContent = RETRY;
-  else if ($('error').textContent === RETRY) $('error').textContent = '';
-  // 担当者の対応は急には進まないので、受け付けた後はゆっくり読み直す
-  if (bad || STEP[r.status] !== 3 && r.status !== 'CANCELLED' && r.status !== 'WITHDRAWN') timer = setTimeout(check, bad ? 6000 : r.status === 'DRAFT' ? 5000 : 15000);
-}
-
 async function press(name: 'submit_report' | 'cancel_report') {
-  if (busy) return void setTimeout(() => press(name), 200);
-  busy = true;
+  if (!w) return;
   const buttons = [$<HTMLButtonElement>('main'), $<HTMLButtonElement>('second')];
   for (const b of buttons) b.disabled = true;
-  let bad: string | undefined;
-  try { bad = await call(name); } catch { bad = '送れませんでした。もう一度お試しください。'; }
-  for (const b of buttons) b.disabled = false;
-  busy = false;
-  $('error').textContent = bad ?? '';
-  if (bad) return;
+  $('error').textContent = '';
   // 会話の文が「まだ申し出ていない」のまま終わらないように、事実だけを送る
-  if (name === 'submit_report' && r!.number && canSay(app)) await say(app, `${r!.tx.name} ${money(r!.tx.amount)}の申し出をしました。受付番号は ${r!.number} です`);
-  clearTimeout(timer);
-  timer = setTimeout(check, 15000);
+  const why = await w.act({ name, arguments: { id: r!.id } }, { failed: '送れませんでした。もう一度お試しください。', say: (x) => (name === 'submit_report' && x.number ? `${x.tx.name} ${money(x.tx.amount)}の申し出をしました。受付番号は ${x.number} です` : undefined) });
+  for (const b of buttons) b.disabled = false;
+  if (why) $('error').textContent = why;
 }
 $('main').onclick = () => void press('submit_report');
 $('second').onclick = () => void press('cancel_report');
-document.addEventListener('visibilitychange', () => { if (!document.hidden) void check(); });

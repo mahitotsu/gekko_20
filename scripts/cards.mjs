@@ -1,9 +1,10 @@
 /**
  * 会話内のカードと銀行のページを、手元のブラウザで操作して確かめる。AWS にはつながない。
  * claude.ai の代わりに、公式の AppBridge で作った簡単なホストに載せる。
- *   node scripts/cards.mjs [画像を置くフォルダー] [--part=cards か --part=pages] [--bank=umineko]
+ *   node scripts/cards.mjs [画像を置くフォルダー] [--part=cards か --part=pages か --part=wait] [--bank=umineko]
  * --bank=umineko を付けると、もう 1 つの銀行の名前、ロゴ、配色で確かめる。
- * part は、会話のカード（cards）と銀行のページ（pages）を、別々に並べて動かすときに使う。なければ両方を動かす
+ * part は、会話のカード（cards）と銀行のページ（pages）を、別々に並べて動かすときに使う。なければ両方を動かす。
+ * wait は、会話のカードのうち、承認を待つ間の割り込みだけを短く確かめる。cards にも含む
  */
 import assert from 'node:assert/strict';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -14,7 +15,7 @@ import { applyTo, sampleJournals } from '@gekko/core';
 const root = new URL('../', import.meta.url).pathname;
 const shots = process.argv.slice(2).find((a) => !a.startsWith('--'));
 const part = process.argv.find((a) => a.startsWith('--part='))?.slice(7);
-assert.ok([undefined, 'cards', 'pages'].includes(part), `知らない part: ${part}`);
+assert.ok([undefined, 'cards', 'pages', 'wait'].includes(part), `知らない part: ${part}`);
 process.env.BANK_ID = process.argv.find((a) => a.startsWith('--bank='))?.slice(7) ?? 'gekko';
 if (shots) await mkdir(shots, { recursive: true });
 const ok = (name) => console.log(`OK  ${name}`);
@@ -146,8 +147,73 @@ const TO = '星野 太郎 さん（みかづき銀行 ほしぞら支店 …1834
 const VIEWS = [{ width: 640 }, { width: 640, dark: true }, { width: 320 }, { width: 320, dark: true }];
 const tag = (v) => `${v.width}${v.dark ? '-dark' : ''}`;
 
+/** 承認を待つ間に、取り消し、失敗、読み直しの失敗が重なる場面。どれも、画面と会話が最後の状態に合うことを確かめる */
+async function interruptions() {
+  const approveUrl = `${ORIGIN}/approve/x`, plan = viewOf('PLAN', budget.slice(0, 1));
+  const pay = { shop: SHOPS[1], amount: 3280, card: '食費', id: 'a'.repeat(32), remaining: 28724 };
+  const PAY = 'あさつゆ食品への 3,280円の支払いを承認しました';
+  const screens = [
+    { name: 'transfer', read: 'get_transfer', press: '修正する', wait: { ...transfer, ...numbers, approveUrl }, cancelled: { ...transfer, ...numbers, status: 'CANCELLED' }, approved: { ...transfer, ...numbers, status: 'DONE', doneAt: '2026-12-28T10:24:00' }, titles: ['取り消しました', '振り込みました'], said: `${TO}への 3,000円の振込を承認し、振り込みました` },
+    { name: 'payment', read: 'get_payment_state', press: 'やめる', wait: { ...pay, result: 'NEEDS_APPROVAL', approveUrl }, cancelled: { ...pay, result: 'CANCELLED' }, approved: { ...pay, result: 'APPROVED' }, titles: ['支払いをやめました', '支払いを承認しました'], said: PAY },
+    { name: 'ai-card', read: 'get_card_state', press: '修正する', wait: { ...plan, waiting: 'card', approveUrl }, cancelled: { ...plan, status: 'CANCELLED' }, approved: viewOf('LIVE', [live(budget[0])]), titles: ['取り消しました', 'AI 用カード「日用品」'], said: 'AI 用カード「日用品」を承認し、発行しました' },
+  ];
+  const cases = [];
+  // 読み直しの途中でボタンを押す。遅れて届いた古い「承認待ち」で、画面が戻ったり、結果を 2 回送ったりしない
+  for (const x of screens) for (const [i, end] of [x.cancelled, x.approved].entries()) cases.push([`${x.name}: 読み直しの途中で${i ? '承認と取り消しが重なる' : '取り消す'}`, async () => {
+    let reads = 0, now = x.wait, release;
+    const gate = new Promise((r) => { release = r; });
+    const c = await card(x.name, x.wait, { calm: true, tool: async ({ name }) => {
+      if (name !== x.read) { now = end; return { content: [], structuredContent: now }; }
+      if (++reads !== 2) return { content: [], structuredContent: now };
+      await gate;
+      return { content: [], structuredContent: x.wait };
+    } });
+    try {
+      await c.f.getByRole('button', { name: x.press }).waitFor();
+      await c.page.waitForFunction((n) => window.log.calls.filter((y) => y.name === n).length === 2, x.read, { timeout: 8000 });
+      await c.f.getByRole('button', { name: x.press }).click();
+      const title = c.f.locator('#title', { hasText: x.titles[i] });
+      await title.waitFor();
+      release();
+      await c.page.waitForTimeout(400);
+      assert.ok(await title.isVisible(), `古い状態に戻った: ${await c.f.locator('#title').innerText()}`);
+      await c.page.waitForTimeout(3600);
+      const { said } = await c.log();
+      if (i) assert.deepEqual(said, [x.said]); else assert.ok(said.length <= 1 && !said.includes(x.said), said.join());
+    } finally { release(); await c.page.close(); }
+  }]);
+  const failed = { ...pay, result: 'FAILED' }, FAILED = 'あさつゆ食品への 3,280円の支払いを承認しましたが、支払えませんでした', wait = screens[1].wait;
+  cases.push(['payment: 承認の後に失敗する', async () => {
+    let now = wait;
+    const c = await card('payment', wait, { calm: true, tool: () => ({ content: [], structuredContent: now }) });
+    await c.f.getByText('承認すると、そのことをこの画面が会話に送り').waitFor();
+    now = failed;
+    await c.f.getByText('支払えませんでした').waitFor({ timeout: 8000 });
+    await c.page.waitForTimeout(500);
+    assert.deepEqual((await c.log()).said, [FAILED]);
+    await c.page.evaluate(() => window.again());
+    await c.page.waitForTimeout(800);
+    assert.equal((await c.log()).said.length, 1, '開き直しても、もう一度は送らない');
+    await c.page.close();
+  }]);
+  cases.push(['payment: 読み直しに失敗した後に期限が切れる', async () => {
+    let reads = 0;
+    const c = await card('payment', wait, { calm: true, tool: () => (++reads === 2 ? { isError: true, content: [{ type: 'text', text: '-' }] } : { content: [], structuredContent: reads === 1 ? wait : { ...pay, result: 'EXPIRED' } }) });
+    await c.f.getByText('もう一度試しています').waitFor({ timeout: 8000 });
+    await c.f.getByText('期限が切れました').waitFor({ timeout: 10000 });
+    await c.page.waitForTimeout(200);
+    assert.equal(await c.f.locator('#error').innerText(), '');
+    assert.deepEqual((await c.log()).said, []);
+    await c.page.close();
+  }]);
+  const bad = (await Promise.allSettled(cases.map(([, f]) => f()))).flatMap((r, i) => (r.status === 'rejected' ? [`${cases[i][0]}\n    ${r.reason.message.split('\n').slice(0, 14).join('\n    ')}`] : []));
+  assert.ok(!bad.length, `承認を待つ間の割り込み ${bad.length}/${cases.length} 件\n${bad.join('\n')}`);
+  ok('承認を待つ間に取り消しや失敗が重なっても、画面は最後の状態になり、結果は会話に 1 回だけ送る');
+}
+
 try {
-  if (part !== 'pages') {
+  if (part !== 'pages') await interruptions();
+  if (part !== 'pages' && part !== 'wait') {
   await Promise.all(VIEWS.map(async (v) => {
     const lines = readLines;
     for (const [name, data, tool] of [['balance', balance, lines], ['transactions', linesOf('2026-12', 'all'), lines]]) {
@@ -578,7 +644,7 @@ try {
 
   }
 
-  if (part !== 'cards') {
+  if (part !== 'cards' && part !== 'wait') {
   // 銀行のページ
   const bundled = await build({ stdin: { resolveDir: `${root}apps/bank/src/pages`, loader: 'ts', contents: "export * from './pages.ts'; export * from './views.ts';" }, bundle: true, write: false, format: 'esm', platform: 'node', loader: { '.txt': 'text' }, external: ['@aws-sdk/*'] });
   const pages = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`);

@@ -1,4 +1,5 @@
-import { $, bigMoney, canSay, dayLabel, errorText, money, say, start } from './host.ts';
+import { watch, type Watch } from '@gekko/approval-watch';
+import { $, bigMoney, canSay, dayLabel, money, openApproval, sayer, start, trouble } from './host.ts';
 
 type Result = 'ISSUED' | 'PAID' | 'DECLINED' | 'NEEDS_APPROVAL' | 'APPROVED' | 'USED' | 'CANCELLED' | 'EXPIRED' | 'SUPERSEDED' | 'FAILED';
 interface Payment {
@@ -17,8 +18,7 @@ const WHY: Partial<Record<Result, string>> = {
   EXPIRED: 'もう一度支払いを頼むと、続けられます。', SUPERSEDED: '新しい手続きを用意したためです。もう一度支払いを頼むと、続けられます。', FAILED: 'カードの停止や残り不足などの理由です。',
 };
 let p: Payment | undefined;
-let timer: ReturnType<typeof setTimeout> | undefined;
-let checking = false;
+let w: Watch<Payment> | undefined;
 /** 承認したことを会話に送れたか */
 let told = false;
 
@@ -26,11 +26,19 @@ let told = false;
 const live = (x: Payment) => x.result === 'NEEDS_APPROVAL';
 /** 番号を出すまでの、銀行の判断を伝える画面 */
 const app = start<Payment>('gekko-payment', (first) => {
-  p = first;
+  w?.stop();
+  p = first; told = false;
   render();
   if (!live(p)) return;
-  if (app.getHostCapabilities()?.serverTools) void check();
-  else if (p.result === 'NEEDS_APPROVAL') $('note').textContent = 'この環境では、画面から承認に進めません。PC の claude.ai で開いてください。';
+  if (app.getHostCapabilities()?.serverTools) w = watch<Payment>(app, {
+    first, read: { name: 'get_payment_state', arguments: { id: first.id! } },
+    next: (x) => (live(x) ? 3000 : false), onReturn: live,
+    draw: (x) => { p = x; render(); },
+    context: (before, x) => (x.result === before.result ? undefined : `${x.shop}への ${money(x.amount)}の支払いの今の状態: ${TITLE[x.result]}。${x.number ? `取引番号は ${x.number}。` : ''}画面に表示済み。`),
+    news: result,
+    say: sayer(app), sent: (ok) => { told = ok; render(); }, trouble: trouble('支払いの状態を確かめられません。もう一度試しています。'),
+  });
+  else $('note').textContent = 'この環境では、画面から承認に進めません。PC の claude.ai で開いてください。';
 });
 
 function render() {
@@ -55,38 +63,17 @@ function render() {
   main.disabled = second.disabled = false;
   main.textContent = x.phone ? '通知が届かないときは、別のタブで承認する' : '銀行のページで承認する';
   main.className = x.phone ? 'quiet' : '';
-  main.onclick = async () => {
-    const r = await app.openLink({ url: x.approveUrl! }).catch(() => ({ isError: true }));
-    $('note').textContent = r.isError ? '銀行のページを開きませんでした。もう一度押すと開けます。' : '銀行のページで承認すると、この画面が変わります。';
-  };
+  main.onclick = () => void openApproval(app, x.approveUrl!);
   second.onclick = async () => {
     main.disabled = second.disabled = true;
-    const why = await call('cancel_payment').catch(() => '取りやめられませんでした。もう一度お試しください。');
-    if (why) { render(); $('error').textContent = why; }
+    const why = await w!.act({ name: 'cancel_payment', arguments: { id: x.id! } }, { failed: '取りやめられませんでした。もう一度お試しください。' });
+    main.disabled = second.disabled = false;
+    if (why) $('error').textContent = why;
   };
 }
-async function call(name: 'get_payment_state' | 'cancel_payment'): Promise<string | undefined> {
-  const r = await app.callServerTool({ name, arguments: { id: p!.id! } });
-  if (r.isError || !r.structuredContent) return errorText(r as Parameters<typeof errorText>[0]);
-  const before = p!;
-  p = r.structuredContent as unknown as Payment;
-  if (JSON.stringify([before.result, before.approveUrl, before.phone]) !== JSON.stringify([p.result, p.approveUrl, p.phone])) render();
-  if (p.result !== before.result) await app.updateModelContext({ content: [{ type: 'text', text: `${p.shop}への ${money(p.amount)}の支払いの今の状態: ${TITLE[p.result]}。${p.number ? `取引番号は ${p.number}。` : ''}画面に表示済み。` }] }).catch(() => {});
-  // 承認で会話が止まらないよう、利用者が承認したという事実だけを会話に送る。送れなければ、入力する文を出す
-  if (before.result === 'NEEDS_APPROVAL' && p.result === 'APPROVED' && canSay(app)) {
-    told = await say(app, `${p.shop}への ${money(p.amount)}の支払いを承認しました`);
-    render();
-  }
-  return undefined;
+/** 利用者が承認した後の結果。会話が止まらないように、事実だけを送る。FAILED は、承認の後にだけなる */
+function result(before: Payment, x: Payment): string | undefined {
+  if (before.result !== 'NEEDS_APPROVAL') return undefined;
+  const what = `${x.shop}への ${money(x.amount)}の支払いを承認しました`;
+  return x.result === 'APPROVED' ? what : x.result === 'FAILED' ? `${what}が、支払えませんでした` : undefined;
 }
-async function check() {
-  clearTimeout(timer);
-  if (!p || !live(p) || checking || document.hidden) return;
-  checking = true;
-  let ok = false;
-  try { ok = !(await call('get_payment_state')); } catch { /* 下で知らせ、次の回でもう一度試す */ } finally { checking = false; }
-  if (!ok) $('error').textContent = '支払いの状態を確かめられません。もう一度試しています。';
-  else if (live(p)) $('error').textContent = '';
-  if (!ok || live(p)) timer = setTimeout(check, ok ? 3000 : 6000);
-}
-document.addEventListener('visibilitychange', () => { if (!document.hidden) void check(); });
