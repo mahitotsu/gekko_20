@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
-import { CLIENT_CAPABILITIES_META_KEY, McpServer, createMcpHandler, inputRequired, inputResponse, type McpRequestContext } from '@modelcontextprotocol/server';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { CLIENT_CAPABILITIES_META_KEY, McpServer, OAuthError, OAuthErrorCode, createMcpHandler, getOAuthProtectedResourceMetadataUrl, inputRequired, inputResponse, requireBearerAuth, type McpRequestContext } from '@modelcontextprotocol/server';
+import { createRemoteJWKSet, errors as jose, jwtVerify } from 'jose';
 import { z } from 'zod';
 import { activityOf, isIncome, type Sum, type Totals } from '../lib/activity.ts';
 import { latestApproval } from '../lib/approvals.ts';
@@ -9,7 +9,7 @@ import { accountOf, balanceOf, linesOf, type Account } from '../lib/bank.ts';
 import { openCardsOf, remainingOf } from '../lib/cards.ts';
 import { env } from '../lib/db.ts';
 import { guide, guideText } from '../lib/guide.ts';
-import type { UrlEvent, UrlResult } from '../lib/lambda-http.ts';
+import { fromResponse, toRequest, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
 import { approvalFact, cardFact, factsText } from '../lib/notices.ts';
 import { reportFacts } from '../lib/reports.ts';
 import { MAX_AMOUNT, TransferError, balanceAfter, banks, cancelTransfer, getTransfer, payeesOf, phoneActive, prepareTransfer, rememberPayee, sendOut, settleOutgoing, transferFacts, type Bank, type Payee, type Transfer, type TransferStatus } from '../lib/transfers.ts';
@@ -348,26 +348,24 @@ const mcp = createMcpHandler(build, {
   onerror: (e) => console.error('mcp', e.message),
 });
 
-const deny = (): UrlResult => ({
-  statusCode: 401, isBase64Encoded: false, body: JSON.stringify({ error: 'unauthorized' }),
-  headers: {
-    'content-type': 'application/json',
-    'www-authenticate': `Bearer resource_metadata="${new URL(resource).origin}/.well-known/oauth-protected-resource${new URL(resource).pathname}"`,
+/** 鍵を取れなかった失敗。トークンが悪いとは限らないので、ログインのやり直しを求めず、500 で返す */
+const keysFailed = (e: unknown) => !(e instanceof jose.JOSEError) || ['ERR_JOSE_GENERIC', 'ERR_JWKS_TIMEOUT', 'ERR_JWKS_INVALID'].includes(e.code);
+// Gateway でも検証しているが、関数 URL を直接呼ばれても守れるように、ここでも検証する。期限、権限、断るときの応答は SDK に任せる
+const gate = requireBearerAuth({
+  requiredScopes: ['bank'],
+  resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(new URL(resource)),
+  verifier: {
+    async verifyAccessToken(token) {
+      const { payload } = await jwtVerify(token, jwks, { issuer, audience: resource, algorithms: ['RS256'], typ: 'at+jwt', requiredClaims: ['sub'] }).catch((e) => {
+        console.warn('token rejected', (e as Error).message);
+        throw keysFailed(e) ? e : new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid access token');
+      });
+      return { token, clientId: String(payload.client_id), scopes: String(payload.scope ?? '').split(' '), expiresAt: payload.exp, extra: { sub: payload.sub } };
+    },
   },
 });
 
 export const handler = async (event: UrlEvent): Promise<UrlResult> => {
-  // Gateway でも検証しているが、関数 URL を直接呼ばれても守れるように、ここでも検証する
-  const token = event.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
-  if (!token) return deny();
-  let sub: string, clientId: string, exp: number | undefined;
-  try {
-    const { payload } = await jwtVerify(token, jwks, { issuer, audience: resource, algorithms: ['RS256'], typ: 'at+jwt' });
-    if (!payload.sub || !String(payload.scope ?? '').split(' ').includes('bank')) return deny();
-    sub = payload.sub; clientId = String(payload.client_id); exp = payload.exp;
-  } catch (e) {
-    console.warn('token rejected', (e as Error).message);
-    return deny();
-  }
-  return serveMcp(mcp, event, brand().name, { authInfo: { token, clientId, scopes: ['bank'], expiresAt: exp, extra: { sub } } });
+  const authInfo = await gate(toRequest(event));
+  return authInfo instanceof Response ? fromResponse(authInfo) : serveMcp(mcp, event, brand().name, { authInfo });
 };

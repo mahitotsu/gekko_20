@@ -82,7 +82,7 @@ export class BankStack extends Stack {
       domainOverride: { defaultDomain: props.domain },
       authorizerConfiguration: {
         // CloudFront は Gateway に依存するので、循環しないように関数 URL から読む。発行者は独自ドメインのまま
-        customJwtAuthorizer: { discoveryUrl: `${authUrl.url}.well-known/openid-configuration`, allowedScopes: ['bank'] },
+        customJwtAuthorizer: { discoveryUrl: `${authUrl.url}.well-known/openid-configuration`, allowedAudience: [resource], allowedScopes: ['bank'] },
       },
     });
     gateway.node.addDependency(auth, authUrl);

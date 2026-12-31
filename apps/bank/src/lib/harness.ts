@@ -76,6 +76,11 @@ export async function start() {
 export const stop = () => servers.forEach((s) => s.close());
 
 const sha = (x: string | Buffer) => createHash('sha256').update(x).digest();
+/** アクセストークン。断られる場面を作るときだけ、中身を替える。exp に null を渡すと、期限を付けない */
+export async function tokenOf(userId: string, { scope = 'bank', audience = RESOURCE, exp = '5m', key = jwt }: { scope?: string; audience?: string; exp?: string | null; key?: CryptoKey } = {}) {
+  const t = new SignJWT({ scope, client_id: 't' }).setProtectedHeader({ alg: 'RS256', kid: 'k', typ: 'at+jwt' }).setIssuer(issuer).setAudience(audience).setSubject(userId).setIssuedAt();
+  return (exp === null ? t : t.setExpirationTime(exp)).sign(key);
+}
 /** 口座と試験用のパスキーを持つ人。minutes は、アクセストークンの期限。like に別の銀行の口座の ID を渡すと、同じ明細と残高になる */
 export async function person(name: string, minutes = 5, bank: BankId = 'gekko', like?: string) {
   return at(bank, async () => {
@@ -86,7 +91,7 @@ export async function person(name: string, minutes = 5, bank: BankId = 'gekko', 
   // COSE の形の公開鍵（EC2、ES256、P-256）
   const cose = Buffer.concat([Buffer.from('a5010203262001215820', 'hex'), Buffer.from(x!, 'base64url'), Buffer.from('225820', 'hex'), Buffer.from(y!, 'base64url')]);
   await savePasskey({ credentialId, userId, publicKey: cose.toString('base64url'), counter: 0 });
-  const token = await new SignJWT({ scope: 'bank', client_id: 't' }).setProtectedHeader({ alg: 'RS256', kid: 'k', typ: 'at+jwt' }).setIssuer(issuer).setAudience(RESOURCE).setSubject(userId).setIssuedAt().setExpirationTime(`${minutes}m`).sign(jwt);
+  const token = await tokenOf(userId, { exp: `${minutes}m` });
   const accountId = (await accountOf(userId))!.accountId;
   return {
     bank, userId, accountId, token, balance: () => at(bank, () => balanceOf(accountId)),
