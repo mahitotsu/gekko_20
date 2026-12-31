@@ -129,7 +129,9 @@ async function inspect(p, label, target = p.frames()[1] ?? p) {
       actions: [...document.querySelectorAll('.act button')].filter(seen).length,
     };
   });
-  assert.doesNotMatch(await target.locator('body').innerText(), /(…|\.\.\.|末尾)\s*\d/, `${label}: 口座番号を省略しない`);
+  const text = await target.locator('body').innerText();
+  assert.doesNotMatch(text, /(…|\.\.\.|末尾)\s*\d/, `${label}: 口座番号を省略しない`);
+  assert.doesNotMatch(text, /=>|<\/?[a-z]|\$\{|\[object|undefined|NaN/, `${label}: 画面にコードが出ている`);
   assert.ok(r.over <= 0 && !r.outside.length, `${label}: はみ出し ${JSON.stringify(r)}`);
   assert.deepEqual(r.small, [], `${label}: 低すぎるボタン（指なら 44px、会話のカードをマウスで使うなら 36px）`);
   assert.deepEqual(r.touching, [], `${label}: 重なり`);

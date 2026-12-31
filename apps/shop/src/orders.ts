@@ -10,6 +10,8 @@ const T = () => env('SHOP_TABLE');
 const key = (id: string) => ({ pk: `ORDER#${id}`, sk: 'META' });
 /** 注文してから支払えるまでの時間 */
 const PAY_WITHIN = 30 * 60;
+/** カード番号で払う前の流れでは、番号を残していない。払えたカードの発行元は 1 つだけだったので、その先頭 6 桁と見なす */
+const FIRST_ISSUER = '990001';
 export const MAX_QUANTITY = 10;
 
 export interface Order {
@@ -101,7 +103,7 @@ export async function returnOrder(id: string): Promise<Order> {
   if (!o) throw new ShopError('その注文は見つかりません。');
   if (o.status === 'REFUNDED') return o;
   if (o.status !== 'PAID') throw new ShopError('まだ支払われていない注文なので、返品はありません。');
-  const { approved } = await ask(o, 'refund', { refundId: o.id, number: o.number, issuer: o.issuer }).catch((e) => {
+  const { approved } = await ask(o, 'refund', { refundId: o.id, number: o.number, issuer: o.issuer ?? FIRST_ISSUER }).catch((e) => {
     console.error('refund', e);
     throw new ShopError('カード会社に返金を頼めませんでした。注文は支払い済みのままです。少し待って、もう一度お試しください。');
   });

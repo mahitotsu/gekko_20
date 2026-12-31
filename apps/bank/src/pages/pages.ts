@@ -48,7 +48,7 @@ const options = (xs: string[]) => `<option value="">選んでください</optio
 const steps = (label: string, n: number, of: number) => `<p class="step">${label} ${n} / ${of}</p><div class="steps" aria-hidden="true">${Array.from({ length: of }, (_, i) => i + 1).map((i) => `<i${i <= n ? ' class="on"' : ''}></i>`).join('')}</div>`;
 
 /** 口座開設。1 画面 1 目的の 3 段階で進む。hasPasskey は、登録済みのパスキーで入った人 */
-export const openPage = (uid: string, clientName: string, hasPasskey: boolean) => layout('口座開設', `<header>${bar}</header>`, `
+export const openPage = (uid: string, clientName: string, hasPasskey: boolean) => layout('口座開設', `<header>${bar()}</header>`, `
 <section id="s1">${steps('口座開設', 1, 3)}<h1 tabindex="-1">試験用の名前と取引の目的</h1>
 <p>取引の目的とご職業は、法令に基づいて銀行が確認する事項です。実際の情報でなくてかまいません。</p>
 <form id="f" novalidate><label>試験用の名前<small id="namehelp">あなたの口座を見分けるための、自由に決める名前です。実際の銀行にはない項目です。本名やメールアドレスは入れないでください。</small>

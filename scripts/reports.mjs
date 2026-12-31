@@ -6,13 +6,17 @@
  *   node scripts/reports.mjs close <受付番号> "連絡の文"            返金せずに終える
  *   node scripts/reports.mjs demo <試験用の名前> <unclear|unknown> [額]   取引を 1 件入れる
  *       unclear は、名義が分かりにくいだけの正しい支払い。unknown は、本当に不審な支払い
+ *   --bank=umineko を付けると、うみねこ銀行が対象になる。付けなければゲッコー銀行
  *   書き込むのは --yes を付けたときだけ。付けなければ、することを表示して終わる
  */
 import { readFile } from 'node:fs/promises';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, paginateScan } from '@aws-sdk/lib-dynamodb';
 
-const out = JSON.parse(await readFile(new URL('../infra/outputs.json', import.meta.url), 'utf8')).GekkoBank;
+const BANK = process.argv.find((a) => a.startsWith('--bank='))?.slice(7) ?? 'gekko';
+const out = JSON.parse(await readFile(new URL('../infra/outputs.json', import.meta.url), 'utf8'))[{ gekko: 'GekkoBank', umineko: 'UminekoBank' }[BANK]];
+if (!out) { console.error('--bank は、gekko か umineko です。'); process.exit(1); }
+process.env.BANK_ID = BANK;
 process.env.BANK_TABLE = out.BankTableName;
 process.env.AWS_REGION = 'ap-northeast-1';
 // 銀行と同じ処理を使い、残高、仕訳、申し出の決まりを守る
@@ -23,7 +27,7 @@ const DEMO = { unclear: ['カ）ホシカワケッサイ', 1980, '娯楽'], unkn
 const TO = { investigate: 'INVESTIGATING', refund: 'REFUNDED', close: 'CLOSED' };
 const yen = (n) => `${n.toLocaleString('ja-JP')}円`;
 const yes = process.argv.includes('--yes');
-const [command, target, text, extra] = process.argv.slice(2).filter((a) => a !== '--yes');
+const [command, target, text, extra] = process.argv.slice(2).filter((a) => a !== '--yes' && !a.startsWith('--bank='));
 const stop = (m) => { console.error(m); process.exit(1); };
 const amountOf = (s) => { const n = Number(s); if (!Number.isSafeInteger(n) || n < 1) stop('額は、1 以上の整数で指定してください。'); return n; };
 const show = (r) => ({ 受付番号: r.number, 状態: r.status, 種類: r.kind, 取引: `${r.tx.at.slice(0, 16)} ${r.tx.name}`, 額: r.tx.amount });

@@ -641,6 +641,13 @@ describe('返品', () => {
     expect((await returnOrder(o.id)).status).toBe('REFUNDED');
     expect(await left(card)).toBe(5000);
   });
+  it('カード番号で払う前の流れで払った注文も、返品できる', async () => {
+    const { a, card } = await issued(), o = await order(['hidamari-detergent']);
+    await payOrder(a.userId, o.id);
+    await db.send(new UpdateCommand({ TableName: process.env.SHOP_TABLE, Key: { pk: `ORDER#${o.id}`, sk: 'META' }, UpdateExpression: 'REMOVE issuer' }));
+    expect((await returnOrder(o.id)).status).toBe('REFUNDED');
+    expect(await left(card)).toBe(5000);
+  });
   it('解約した後の返金は、普通預金に戻る', async () => {
     const { a, before, card } = await issued();
     const o = await order(['hidamari-detergent']);

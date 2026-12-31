@@ -16,7 +16,7 @@
     "eval:judge": "scripts/eval.sh judge",
     "eval:view": "vitest-evals serve \"evals/results/*/report.json\"",
     "synth": "npm run build:ui && cd infra && cdk synth -q",
-    "deploy": "node scripts/no-deploy.mjs && npm run build:ui && cd infra && cdk deploy --all --require-approval never --outputs-file outputs.json",
+    "deploy": "npm run build:ui && cd infra && cdk deploy --all --require-approval never --outputs-file outputs.json",
     "cards": "npm run build:ui && node scripts/cards.mjs",
     "e2e": "node scripts/e2e.mjs",
     "accounts": "node scripts/accounts.mjs",

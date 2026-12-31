@@ -10,6 +10,7 @@ import { answerCredit } from './lib/interbank.ts';
 import { answerReport } from './lib/reports.ts';
 import { audit, newTable, owedTo } from './lib/testing.ts';
 import { banks, executeTransfer, getTransfer, payeesOf, prepareTransfer, sendOut } from './lib/transfers.ts';
+import { handler as retry } from './retry.ts';
 import { merchantRequest } from './auth/merchant.ts';
 import { keyring, verify, type BankPaper, type Paper } from '../../network/src/papers.ts';
 
@@ -128,6 +129,20 @@ describe('途中で切れる', () => {
     expect(look).toContain('全額がすでに普通預金に戻っている');
     expect((await approve(a, `/approve/${t.id}`).catch(() => ({ status: 409 }))).status).toBe(409);
     expect((await a.call('get_transfer', { id: t.id })).structuredContent).toMatchObject({ status: 'RETURNED' });
+  });
+  it('持ち主が何も見なくても、定期の頼み直しで届く。断られたら 1 回だけ戻る。終わった振込は、もう頼まない', async () => {
+    const ok = await pair(), no = await pair(), t = await ready(ok.a, ok.b, ok.number, 600), u = await ready(no.a, no.b, no.number, 800);
+    link.fault = () => 'fail';
+    expect([await run(ok.a, t), await run(no.a, u)]).toEqual(['SENDING', 'SENDING']);
+    link.fault = undefined;
+    await patch(no.b, `USER#${no.b.userId}`, 'ACCOUNT', 'SET #p.#n = :n', { '#p': 'person', '#n': 'name' }, { ':n': '別の名義' });
+    for (const [p, id] of [[ok.a, t.id], [no.a, u.id]] as const) await patch(p, `TRANSFER#${id}`, 'META', 'SET #t = :z', { '#t': 'triedAt' }, { ':z': 1 });
+    await Promise.all([retry(), retry()]);
+    expect([await state(ok.a, t.id), ...await moved(ok.a, ok.b, ok.before)]).toEqual(['DONE', -600, 600]);
+    expect([await state(no.a, u.id), ...await moved(no.a, no.b, no.before)]).toEqual(['RETURNED', 0, 0]);
+    link.seen = [];
+    await retry();
+    expect(link.seen).toEqual([]);
   });
   it('名義を確かめられないときと、口座がないときは、用意しない', async () => {
     const { a, b, number, before } = await pair(), to = (accountNumber: string) => a.call('prepare_transfer', { bank: NAME[b.bank], accountNumber, amount: 1 });

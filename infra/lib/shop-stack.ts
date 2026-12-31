@@ -16,8 +16,8 @@ export interface ShopStackProps extends StackProps {
   domain: string;
   zone: { hostedZoneId: string; zoneName: string };
   certificate: acm.ICertificate;
-  /** 請求と返金を送る銀行 */
-  bankDomain: string;
+  /** 請求と返金を送る決済会社 */
+  networkDomain: string;
 }
 
 /** ダミーのお店。ログインがなくトークンの検証が要らないので、Gateway は使わない。使った分だけの料金で、固定費はない */
@@ -30,7 +30,7 @@ export class ShopStack extends Stack {
     });
     const shop = new NodejsFunction(this, 'Shop', {
       entry: `${root}apps/shop/src/index.ts`, handler: 'handler', runtime: lambda.Runtime.NODEJS_24_X, architecture: lambda.Architecture.ARM_64,
-      memorySize: 1024, timeout: Duration.seconds(20), environment: { SHOP_TABLE: table.tableName, BANK_ORIGIN: `https://${props.bankDomain}` },
+      memorySize: 1024, timeout: Duration.seconds(20), environment: { SHOP_TABLE: table.tableName, NETWORK_ORIGIN: `https://${props.networkDomain}` },
       projectRoot: root, depsLockFilePath: `${root}package-lock.json`,
       logGroup: new logs.LogGroup(this, 'ShopLogs', { retention: logs.RetentionDays.ONE_MONTH, removalPolicy: RemovalPolicy.DESTROY }),
       bundling: {

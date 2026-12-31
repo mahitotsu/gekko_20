@@ -182,6 +182,8 @@ const payeePut = (t: Transfer, at: string) => ({ Put: { TableName: T(), Item: { 
 /** 結果を待っている振込と、最近戻った振込の一覧。届いたら消す */
 const outgoingKey = (userId: string, id: string) => ({ pk: `USER#${userId}`, sk: `OUTGOING#${id}` });
 const outgoingPut = (t: Transfer, at: string, returned = false) => ({ Put: { TableName: T(), Item: { ...outgoingKey(t.userId, t.id), userId: t.userId, id: t.id, bank: t.bank, name: t.name, amount: t.amount, at, returned, ...(returned && { ttl: now() + (NEWS_DAYS + 1) * 86400 }) } } });
+/** 銀行全体の、結果を待っている振込の一覧。定期の頼み直しが読む。終わったら消す */
+const sendingKey = (id: string) => ({ pk: 'SENDING', sk: id });
 /** 戻ったことを知らせる日数 */
 const NEWS_DAYS = 7;
 /** 答えがなかったときに、次に頼むまで空ける秒数。1 回の待ち時間より長くする */
@@ -214,13 +216,13 @@ export async function sendOut(id: string): Promise<void> {
     console.error('credit', (e as Error).message);
     return;
   }
-  const at = nowJst(), ended = { Update: { TableName: T(), Key: key(id), ...sending, UpdateExpression: 'SET #s = :to, doneAt = :at', ExpressionAttributeValues: { ':sending': 'SENDING', ':to': credited ? 'DONE' : 'RETURNED', ':at': at } } };
+  const at = nowJst(), unlisted = { Delete: { TableName: T(), Key: sendingKey(id) } }, ended = { Update: { TableName: T(), Key: key(id), ...sending, UpdateExpression: 'SET #s = :to, doneAt = :at', ExpressionAttributeValues: { ':sending': 'SENDING', ':to': credited ? 'DONE' : 'RETURNED', ':at': at } } };
   try {
-    if (credited) await db.send(new TransactWriteCommand({ TransactItems: [ended, { Delete: { TableName: T(), Key: outgoingKey(t.userId, id) } }, payeePut(t, at)] }));
+    if (credited) await db.send(new TransactWriteCommand({ TransactItems: [ended, unlisted, { Delete: { TableName: T(), Key: outgoingKey(t.userId, id) } }, payeePut(t, at)] }));
     else await post([{
       id: `transfer-refund-${id}`, at, description: `振込の返却 ${t.name}`, category: '振込',
       postings: [{ account: customer(t.accountId), amount: t.amount }, { account: settlement(t.peer!), amount: -t.amount }],
-    }], [ended, outgoingPut(t, at, true)]);
+    }], [ended, unlisted, outgoingPut(t, at, true)]);
   } catch (e) {
     // 同時に頼んだほうが先に終わらせたか、書き込みが重なった。まだ終わっていなければ、次の機会に頼み直す
     if (!(e instanceof StateChangedError) && !(e instanceof LedgerError && e.code === 'DUPLICATE_MISMATCH') && (e as Error).name !== 'TransactionCanceledException') throw e;
@@ -229,6 +231,11 @@ export async function sendOut(id: string): Promise<void> {
 /** その人の、結果を待っている振込を頼み直す。残高や明細を読む前に呼ぶ */
 export async function settleOutgoing(userId: string): Promise<void> {
   await Promise.all((await outgoingOf(userId)).filter((o) => !o.returned).map((o) => sendOut(o.id)));
+}
+/** 銀行全体の、結果を待っている振込を頼み直す。1 件の失敗で、ほかを止めない */
+export async function settleAll(): Promise<void> {
+  const r = await db.send(new QueryCommand({ TableName: T(), KeyConditionExpression: 'pk = :p', ExpressionAttributeValues: { ':p': 'SENDING' }, Limit: 100 }));
+  await Promise.all((r.Items ?? []).map((i) => sendOut(i.sk).catch((e) => console.error('retry', (e as Error).message))));
 }
 /** 結果を待っている振込と、最近戻った振込の事実 */
 export async function transferFacts(userId: string): Promise<string[]> {
@@ -257,7 +264,7 @@ export async function executeTransfer(t: Transfer): Promise<TransferStatus> {
         ExpressionAttributeValues: { ':d': t.peer ? 'SENDING' : 'DONE', ':at': at, ':p': 'PENDING', ':n': now(), ':nonce': t.nonce, ':amt': t.amount, ':num': t.number },
       } },
       latestCheck(t.userId, t.id),
-      t.peer ? outgoingPut(t, at) : payeePut(t, at),
+      ...(t.peer ? [outgoingPut(t, at), { Put: { TableName: T(), Item: { ...sendingKey(t.id), userId: t.userId } } }] : [payeePut(t, at)]),
     ]);
     // 残高はもう減っている。ここでの失敗は、振込の失敗とは伝えず、次の機会に頼み直す
     if (t.peer) await sendOut(t.id).catch((e) => console.error('send', e));

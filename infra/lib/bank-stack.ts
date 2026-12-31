@@ -4,6 +4,8 @@ import type * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as events from 'aws-cdk-lib/aws-events';
+import { LambdaFunction } from 'aws-cdk-lib/aws-events-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs';
@@ -11,6 +13,7 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as targets from 'aws-cdk-lib/aws-route53-targets';
 import type { Construct } from 'constructs';
+import { BRANDS, type BankId } from '../../apps/bank/src/lib/brand.ts';
 
 const root = new URL('../../', import.meta.url).pathname;
 
@@ -19,8 +22,12 @@ export interface BankStackProps extends StackProps {
   domain: string;
   zone: { hostedZoneId: string; zoneName: string };
   certificate: acm.ICertificate;
-  /** AI 用カードで払えるお店のドメイン。注文の問い合わせ先を、ここに固定する */
-  shopDomain: string;
+  /** 銀行の名前、見た目、番号の先頭を決める */
+  bankId: BankId;
+  /** 決済会社のドメイン。カードの請求は、ここの署名だけを信じる */
+  networkDomain: string;
+  /** 振込をやり取りする、ほかの銀行のドメイン */
+  peers: Partial<Record<BankId, string>>;
 }
 
 export class BankStack extends Stack {
@@ -53,10 +60,13 @@ export class BankStack extends Stack {
     const issuer = `https://${props.domain}`;
     // コネクタの URL。トークンの宛先にもなるので、変えると接続がやり直しになる
     const resource = `${issuer}/bank/mcp`;
-    const merchantOrigin = `https://${props.shopDomain}`;
+    const { short } = BRANDS[props.bankId];
+    const common = {
+      BANK_ID: props.bankId, BANK_TABLE: bankTable.tableName, ISSUER: issuer, RESOURCE: resource, NETWORK_ORIGIN: `https://${props.networkDomain}`,
+      BANK_PEERS: JSON.stringify(Object.fromEntries(Object.entries(props.peers).map(([id, domain]) => [id, { origin: `https://${domain}`, signer: id }]))),
+    };
     const auth = fn('Auth', 'apps/bank/src/auth/index.ts', {
-      AUTH_TABLE: authTable.tableName, BANK_TABLE: bankTable.tableName, RESOURCE: resource,
-      PUBLIC_HOST: props.domain, ISSUER: issuer, MERCHANT_ORIGIN: merchantOrigin,
+      ...common, AUTH_TABLE: authTable.tableName, PUBLIC_HOST: props.domain,
     });
     authTable.grantReadWriteData(auth);
     bankTable.grantReadWriteData(auth);
@@ -68,7 +78,7 @@ export class BankStack extends Stack {
       }),
     });
     const gateway = new agentcore.CfnGateway(this, 'Gateway', {
-      name: 'gekko-bank', roleArn: gatewayRole.roleArn, authorizerType: 'CUSTOM_JWT',
+      name: short, roleArn: gatewayRole.roleArn, authorizerType: 'CUSTOM_JWT',
       domainOverride: { defaultDomain: props.domain },
       authorizerConfiguration: {
         // CloudFront は Gateway に依存するので、循環しないように関数 URL から読む。発行者は独自ドメインのまま
@@ -86,7 +96,7 @@ export class BankStack extends Stack {
       originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
     };
     const distribution = new cloudfront.Distribution(this, 'AuthCdn', {
-      domainNames: [props.domain], certificate: props.certificate, comment: 'gekko-bank auth pages',
+      domainNames: [props.domain], certificate: props.certificate, comment: `${short} auth pages`,
       defaultBehavior: {
         origin: new origins.FunctionUrlOrigin(authUrl),
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
@@ -102,9 +112,14 @@ export class BankStack extends Stack {
     new route53.ARecord(this, 'A', { zone, recordName: props.domain, target });
     new route53.AaaaRecord(this, 'Aaaa', { zone, recordName: props.domain, target });
 
-    const mcp = fn('Mcp', 'apps/bank/src/mcp/index.ts', { BANK_TABLE: bankTable.tableName, ISSUER: issuer, RESOURCE: resource, MERCHANT_ORIGIN: merchantOrigin });
+    const mcp = fn('Mcp', 'apps/bank/src/mcp/index.ts', common);
     bankTable.grantReadWriteData(mcp);
     const mcpUrl = mcp.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.NONE });
+
+    // 相手の銀行の答えがなかった振込の頼み直し。起動の回数だけの料金で、固定費はない
+    const retry = fn('Retry', 'apps/bank/src/retry.ts', common);
+    bankTable.grantReadWriteData(retry);
+    new events.Rule(this, 'RetrySchedule', { schedule: events.Schedule.rate(Duration.minutes(5)), targets: [new LambdaFunction(retry, { retryAttempts: 0 })] });
 
     new agentcore.CfnGatewayTarget(this, 'BankTarget', {
       gatewayIdentifier: gateway.attrGatewayIdentifier, name: 'bank',

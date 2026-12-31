@@ -1,12 +1,12 @@
-/** 公開した環境の通し試験。仮想のパスキーを使い、口座開設 → 残高・明細 → 振込の用意 → 承認 → AI 用カードでの買い物 を実際の AWS に対して通す */
+/** 公開した環境の通し試験。仮想のパスキーを使い、口座開設 → 残高・明細 → 振込の用意 → 承認 → AI 用カードでの買い物 → 2 つの銀行の間の振込 を実際の AWS に対して通す */
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DeleteCommand, DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, paginateScan } from '@aws-sdk/lib-dynamodb';
 import { chromium } from '@playwright/test';
-import { passkeysOf, removeUsers } from './accounts.mjs';
+import { BANKS, passkeysOf, removeUsers } from './accounts.mjs';
 
 const outputs = JSON.parse(await readFile(new URL('../infra/outputs.json', import.meta.url), 'utf8'));
 const out = outputs.GekkoBank, SHOP = outputs.KokageMarket.ConnectorUrl;
@@ -54,6 +54,11 @@ ok('Gateway を通さない直接の呼び出しも、トークンなしなら�
 assert.equal((await rpc(GATEWAY, undefined, 'tools/list')).status, 401);
 ok('独自ドメインを通さない Gateway の呼び出しも、トークンなしなら拒否');
 
+const GEKKO = { MCP, as }, U = outputs.UminekoBank;
+const UMINEKO = { MCP: U.ConnectorUrl, as: await (await fetch(`${U.AuthUrl}/.well-known/oauth-authorization-server`)).json() };
+const NETWORK = outputs.TsukikagePay.NetworkUrl;
+assert.equal(UMINEKO.as.issuer, U.AuthUrl);
+
 const callback = createServer((_q, r) => r.end('done')).listen(8976, '127.0.0.1');
 const browser = await chromium.launch();
 /** 仮想のパスキーは窓ごとに要る。from があれば、その窓のパスキーを移す */
@@ -77,6 +82,8 @@ async function person() {
 async function openAccount(page, name, registered = false) {
   const skip = (step) => page.evaluate(async (u) => (await fetch(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, `${new URL(page.url()).pathname}/${step}`);
   assert.deepEqual([await skip('identify'), await skip('options'), await skip('verify')], [409, 409, 409]);
+  assert.match(await page.locator('.bar').innerText(), /^(ゲッコー|うみねこ)銀行\s+ダミー（実在しません）$/);
+  assert.doesNotMatch(await page.locator('body').innerText(), /=>|<\/?[a-z]|\$\{/);
   await page.click('#s1 button');
   await page.getByText('試験用の名前を、半角の').waitFor();
   await page.fill('[name=testName]', name.toUpperCase());
@@ -94,13 +101,14 @@ async function openAccount(page, name, registered = false) {
   assert.equal(await page.locator('#finish').innerText(), registered ? '口座を開設して接続' : 'パスキーを登録して口座を開設');
   await page.click('#finish');
 }
-async function authorize(page, verifier) {
+async function authorize(page, verifier, { MCP, as } = GEKKO) {
   const q = new URLSearchParams({ client_id: 'gekko-e2e', response_type: 'code', redirect_uri: REDIRECT, scope: 'bank', resource: MCP, state: 's', code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' });
   await page.goto(`${as.authorization_endpoint}?${q}`);
 }
-async function connect(page, how, name) {
+async function connect(page, how, name, bank = GEKKO) {
+  const { MCP, as } = bank;
   const verifier = randomBytes(32).toString('base64url');
-  await authorize(page, verifier);
+  await authorize(page, verifier, bank);
   if (how === 'open') { await page.click('#open'); await page.waitForURL('**/open'); await openAccount(page, name); }
   else await page.click('#login');
   if (how === 'login-open') { await page.waitForURL('**/open'); await openAccount(page, name, true); }
@@ -144,13 +152,13 @@ try {
     const l = await rpc(MCP, token, 'tools/list', {}, v);
     assert.equal(l.status, 200, JSON.stringify(l.body));
     const tools = Object.fromEntries(l.body.result.tools.map((t) => [t.name, t]));
-    assert.deepEqual(Object.keys(tools).sort(), ['ask_ai_card', 'ask_transfer', 'cancel_ai_card', 'cancel_payment', 'cancel_report', 'cancel_transfer', 'change_card', 'close_ai_card', 'find_payees', 'get_account_number', 'get_ai_card', 'get_balance', 'get_card_state', 'get_payment_state', 'get_report_state', 'get_reports', 'get_transfer', 'list_transactions', 'look_up_transaction', 'open_case', 'pay_order', 'prepare_ai_card', 'prepare_card_resume', 'prepare_report', 'prepare_transfer', 'read_guide', 'read_transactions', 'stop_ai_card', 'submit_report', 'withdraw_report']);
+    assert.deepEqual(Object.keys(tools).sort(), ['ask_ai_card', 'ask_transfer', 'cancel_ai_card', 'cancel_payment', 'cancel_report', 'cancel_transfer', 'change_card', 'close_ai_card', 'find_payees', 'get_account_number', 'get_ai_card', 'get_balance', 'get_card_state', 'get_payment_state', 'get_report_state', 'get_reports', 'get_transfer', 'issue_card_number', 'list_transactions', 'look_up_transaction', 'open_case', 'prepare_ai_card', 'prepare_card_resume', 'prepare_report', 'prepare_transfer', 'read_guide', 'read_transactions', 'stop_ai_card', 'submit_report', 'withdraw_report']);
     for (const n of ['read_guide', 'read_transactions', 'find_payees', 'ask_transfer', 'ask_ai_card', 'stop_ai_card', 'close_ai_card', 'look_up_transaction', 'withdraw_report']) assert.equal(tools[n]._meta?.ui, undefined);
     for (const n of ['get_transfer', 'cancel_transfer', 'get_account_number', 'get_card_state', 'cancel_ai_card', 'prepare_card_resume', 'change_card', 'get_payment_state', 'cancel_payment', 'get_report_state', 'submit_report', 'cancel_report']) assert.deepEqual(tools[n]._meta.ui.visibility, ['app']);
     assert.equal(tools.prepare_transfer.annotations.readOnlyHint, false);
     assert.match(tools.prepare_transfer.description, /予約や日付の指定はできない/);
     let size = 0;
-    for (const [name, file] of [['get_balance', 'balance'], ['list_transactions', 'transactions'], ['prepare_transfer', 'transfer'], ['prepare_ai_card', 'ai-card'], ['pay_order', 'payment'], ['prepare_report', 'report'], ['open_case', 'case']]) {
+    for (const [name, file] of [['get_balance', 'balance'], ['list_transactions', 'transactions'], ['prepare_transfer', 'transfer'], ['prepare_ai_card', 'ai-card'], ['issue_card_number', 'payment'], ['prepare_report', 'report'], ['open_case', 'case']]) {
       const uri = tools[name]._meta.ui.resourceUri;
       assert.match(uri, new RegExp(`^ui://gekko/${file}\\.[0-9a-f]{10}\\.html$`));
       const page = (await rpc(MCP, token, 'resources/read', { uri }, v)).body.result?.contents[0];
@@ -416,8 +424,19 @@ try {
 
   // 6. AI 用カードでの買い物。承認は、まとめての発行の 1 回と、停止の解除、決めた額を超えた支払いだけ
   const shop = async (name, args) => { const r = await rpc(SHOP, undefined, 'tools/call', { name, arguments: args }); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body.result.content[0].text; };
-  const order = async (productId, quantity = 1) => (await shop('create_order', { items: [{ productId, quantity }] })).match(/order-[\w-]+/)[0];
-  const pay = async (orderId, t = token) => (await call(t, 'pay_order', { orderId })).structuredContent;
+  const order = async (productId, quantity = 1) => {
+    const text = await shop('create_order', { items: [{ productId, quantity }] });
+    return { id: text.match(/order-[\w-]+/)[0], shop: text.match(/お店: (.+)/)[1], amount: Number(text.match(/合計: ([\d,]+)円/)[1].replaceAll(',', '')) };
+  };
+  /** Claude の代わりに、銀行で番号をもらい、お店に渡す。番号が出なければ、銀行の返事だけを返す */
+  const payWith = async (use, o) => {
+    const r = await use('issue_card_number', { shop: o.shop, amount: o.amount }), cardNumber = r.content[0].text.match(/\d{16}/)?.[0];
+    if (!cardNumber) return r.structuredContent;
+    assert.ok(!JSON.stringify(r.structuredContent).includes(cardNumber)); // 画面には番号を渡さない
+    const text = await shop('pay_order', { orderId: o.id, cardNumber });
+    return { ...(await use('get_payment_state', { id: r.structuredContent.id })).structuredContent, text, cardNumber };
+  };
+  const pay = (o, t = token) => payWith((name, args) => call(t, name, args), o);
   const before6 = await balanceNow(token);
   const askCard = async (more = {}) => (await rpc(MCP, token, 'tools/call', { name: 'ask_ai_card', arguments: {}, ...more }, '2026-07-28', form)).body.result;
   const cardFields = (await askCard()).inputRequests.card.params.requestedSchema.properties;
@@ -443,30 +462,35 @@ try {
   assert.deepEqual([b6.balance, b6.aiCard, b6.aiCards, await remaining()], [before6 - 18000, 18000, 3, [5000, 10000, 3000]]);
   ok('3 枚の AI 用カードを、パスキー 1 回でまとめて発行し、合計と同じ額が普通預金から取り分けられる');
   const o1 = await order('hidamari-detergent');
-  assert.match(await shop('get_order', { orderId: o1 }), /未払い/);
+  assert.match(await shop('get_order', { orderId: o1.id }), /未払い/);
   const paid = await pay(o1);
   assert.deepEqual([paid.result, paid.card, paid.shop, paid.amount, paid.remaining], ['PAID', '日用品', 'ひだまり日用品店', 780, 4220], JSON.stringify(paid));
   assert.match(paid.number, /^\w{4}-\w{4}-\w{4}$/);
-  const kept = await shop('get_order', { orderId: o1 });
+  const kept = await shop('get_order', { orderId: o1.id });
   assert.match(kept, /支払い済み/); assert.ok(kept.includes(paid.number), kept);
-  assert.deepEqual([(await pay(o1)).number, (await pay(await order('koharu-puzzle'))).remaining, await remaining(), await balanceNow(token)], [paid.number, 2120, [4220, 10000, 2120], before6 - 18000]);
-  ok('範囲の中なら、銀行のページに出ずに、お店の入ったカードから払える。同じ注文は 2 重に払わない');
+  const twice = await pay(o1);
+  assert.match(twice.text, /2 重には引き落としていません/); assert.equal(twice.result, 'ISSUED');
+  assert.ok((await shop('get_order', { orderId: o1.id })).includes(paid.number));
+  assert.match(await shop('pay_order', { orderId: (await order('hidamari-detergent')).id, cardNumber: paid.cardNumber }), /支払えませんでした/); // 使い終わった番号
+  assert.deepEqual([(await pay(await order('koharu-puzzle'))).remaining, await remaining(), await balanceNow(token)], [2120, [4220, 10000, 2120], before6 - 18000]);
+  ok('範囲の中なら、銀行のページに出ずに、1 回限りの番号をお店に渡して払える。同じ注文は 2 重に払わず、使った番号はもう使えない');
   const rice = await order('asatsuyu-rice'), wait = await pay(rice);
   assert.deepEqual([wait.result, wait.card, await remaining()], ['NEEDS_APPROVAL', '食費', [4220, 10000, 2120]], JSON.stringify(wait));
-  const payState = async (t = token) => (await call(t, 'get_payment_state', { id: wait.approvalId })).structuredContent;
+  const payState = async (t = token) => (await call(t, 'get_payment_state', { id: wait.id })).structuredContent;
   assert.equal(await payState(tokenT), undefined);
-  await approveAt((await payState()).approveUrl, '支払いました', 'pay');
-  const settled = await payState();
-  assert.deepEqual([settled.result, settled.remaining], ['PAID', 6720]);
-  assert.ok((await shop('get_order', { orderId: rice })).includes(settled.number));
+  await approveAt((await payState()).approveUrl, '支払いを承認しました', 'pay');
+  assert.deepEqual([(await payState()).result, await remaining()], ['APPROVED', [4220, 10000, 2120]]);
+  const settled = await pay(rice);
+  assert.deepEqual([settled.result, settled.remaining], ['PAID', 6720], JSON.stringify(settled));
+  assert.ok((await shop('get_order', { orderId: rice.id })).includes(settled.number));
   assert.equal((await pay(await order('asatsuyu-jam'))).result, 'PAID');
-  ok('決めた額を超える支払いだけ、銀行のページで承認すると、そのまま支払われる');
+  ok('決めた額を超える支払いだけ、銀行のページで承認した後に番号が出て、支払える');
   const cheap = await order('hidamari-soap');
   for (const [id6, why, t] of [[await order('hidamari-towel'), /1 回の上限/, token], [await order('tsukiakari-battery'), /このお店を使える/, token], [cheap, /カードがありません/, tokenT]]) {
     const r = await pay(id6, t);
     assert.equal(r.result, 'DECLINED'); assert.match(r.reason, why);
   }
-  for (const path of ['authorize', 'refund']) assert.equal((await fetch(`${AUTH}/card/${path}`, { method: 'POST', headers: { 'content-type': 'application/jose' }, body: 'x.y.z' })).status, 401);
+  for (const path of ['charge', 'void', 'refund']) assert.equal((await fetch(`${AUTH}/card/${path}`, { method: 'POST', headers: { 'content-type': 'application/jose' }, body: 'x.y.z' })).status, 401);
   assert.deepEqual(await remaining(), [4220, 6180, 2120]);
   await call(token, 'stop_ai_card', { card: '日用品' });
   assert.match((await pay(cheap)).reason, /停止中/);
@@ -476,14 +500,14 @@ try {
   await approveAt(lift.approveUrl, '停止を解除しました', 'resume');
   assert.equal((await pay(cheap)).result, 'PAID');
   ok('上限超え、カードのない店、他人、署名のない請求、停止中は断る。停止の解除には承認が要る');
-  assert.match(await shop('return_order', { orderId: o1 }), /返品済み/);
+  assert.match(await shop('return_order', { orderId: o1.id }), /返品済み/);
   assert.deepEqual(await remaining(), [5000 - 248, 6180, 2120]);
   assert.match((await call(token, 'close_ai_card', {})).content[0].text, /3 枚あります/);
   assert.match((await call(token, 'close_ai_card', { card: '日用品' })).content[0].text, /4,752円/);
   for (const card of ['食費', 'こはる書房']) await call(token, 'close_ai_card', { card });
   const spent = 880 + 3280 + 540;
   assert.equal(await balanceNow(token), before6 - 248 - spent);
-  assert.match(await shop('return_order', { orderId: cheap }), /返品済み/);
+  assert.match(await shop('return_order', { orderId: cheap.id }), /返品済み/);
   assert.equal(await balanceNow(token), before6 - spent);
   assert.deepEqual((await cardState()).cards.map((c) => c.status), ['CLOSED', 'CLOSED', 'CLOSED']);
   ok('返品はカードに戻り、解約すると残額が普通預金に戻る。解約した後の返品は普通預金に戻る');
@@ -523,7 +547,48 @@ try {
   assert.equal((await call(tokenT, 'open_case', { subject: 'x', story: 'x', open: 'x', reportNumber: filed.number })).isError, true);
   ok('申し出: 本人が画面で確定するまで受け付けず、請求元を止め、担当者の返金と連絡が会話に届く。引き継ぎは、ケース番号と連絡先を返す');
 
-  // 7. 段階 0 でパスキーだけを登録した人。この試験で作った口座の記録を消して、同じ状態を作る
+  // 7. もう 1 つの銀行。口座、パスキー、カードは別々で、お金は銀行の間で本当に動く
+  const tokenU = await connect(hanako, 'open', NAMES.hanako, UMINEKO);
+  const callU = async (name, args) => (await rpc(UMINEKO.MCP, tokenU, 'tools/call', { name, arguments: args })).body.result;
+  const balanceU = async () => (await callU('get_balance', {})).structuredContent.balance;
+  const toolsU = (await rpc(UMINEKO.MCP, tokenU, 'tools/list')).body.result.tools;
+  const pageU = (await rpc(UMINEKO.MCP, tokenU, 'resources/read', { uri: toolsU.find((t) => t.name === 'get_balance')._meta.ui.resourceUri })).body.result.contents[0];
+  assert.match(pageU.text, /うみねこ銀行（ダミー）/); assert.doesNotMatch(pageU.text, /ゲッコー銀行/);
+  assert.equal(pageU._meta.ui.domain, `${createHash('sha256').update(UMINEKO.MCP).digest('hex').slice(0, 32)}.claudemcpcontent.com`);
+  assert.deepEqual([(await rpc(UMINEKO.MCP, token, 'tools/list')).status, (await rpc(MCP, tokenU, 'tools/list')).status, (await rpc(U.McpDirectUrl + 'mcp', token, 'tools/list')).status], [403, 403, 401]); // Gateway は 403、銀行は 401 で断る
+  ok('うみねこ銀行でも口座を開ける。名前と見た目が替わり、もう一方の銀行のトークンは使えない');
+  const { Item: { number: numberU } } = await db.send(new GetCommand({ TableName: U.BankTableName, Key: { pk: `USER#${sub(tokenU)}`, sk: 'ACCOUNT' } }));
+  assert.match((await call(token, 'prepare_transfer', { bank: 'うみねこ銀行', accountNumber: '0000000', amount: 1 })).content[0].text, /うみねこ銀行にありません/);
+  for (const [use, bank, number, amount, label] of [[(n, a) => call(token, n, a), 'うみねこ銀行', numberU, 3000, 'to-umineko'], [callU, 'ゲッコー銀行', numberH, 1100, 'to-gekko']]) {
+    const was = [await balanceNow(token), await balanceU()], sign = bank === 'うみねこ銀行' ? 1 : -1;
+    const made7 = await use('prepare_transfer', { bank, accountNumber: number, amount });
+    assert.ok(!JSON.stringify(made7).includes(number), '全桁を Claude に渡さない');
+    const id7 = { id: made7.structuredContent.id };
+    assert.deepEqual([await balanceNow(token), await balanceU()], was);
+    await approveAt((await use('get_transfer', id7)).structuredContent.approveUrl, '振り込みました', label);
+    assert.equal((await use('get_transfer', id7)).structuredContent.status, 'DONE');
+    assert.deepEqual([await balanceNow(token), await balanceU()], [was[0] - sign * amount, was[1] + sign * amount]);
+    ok(`${bank}への振込で、片方が ${amount} 円減り、もう片方が同じ額だけ増える`);
+  }
+  for (const url of [...[AUTH, U.AuthUrl].flatMap((o) => [`${o}/interbank/account`, `${o}/interbank/credit`, `${o}/card/charge`]), ...['charge', 'void', 'refund'].map((x) => `${NETWORK}/${x}`)]) {
+    assert.equal((await fetch(url, { method: 'POST', headers: { 'content-type': 'application/jose' }, body: 'x.y.z' })).status, 401, url);
+  }
+  ok('署名のない照会、入金の依頼、請求は、2 つの銀行と決済会社のどれも断る');
+  const planU = (await callU('prepare_ai_card', { cards: [{ total: 5000, perPayment: 2000, shops: ['ひだまり日用品店'], days: 7 }] })).structuredContent.id;
+  await approveAt((await callU('get_card_state', { id: planU })).structuredContent.approveUrl, /AI 用カードを.*発行しました/, 'card-umineko');
+  const oU = await order('hidamari-detergent'), paidU = await payWith(callU, oU);
+  assert.deepEqual([paidU.result, paidU.remaining, paidU.points, paidU.cardNumber.slice(0, 6)], ['PAID', 4220, 39, '990002'], JSON.stringify(paidU));
+  assert.match((await callU('get_ai_card', {})).content[0].text, /ポイント: 39 ポイント/);
+  assert.match(await shop('return_order', { orderId: oU.id }), /返品済み/);
+  const afterU = (await callU('get_ai_card', {}));
+  assert.equal(afterU.structuredContent.cards[0].remaining, 5000); assert.doesNotMatch(afterU.content[0].text, /たまっているポイント/);
+  ok('うみねこ銀行のカードでも払える。ポイントが付き、返品すると、お金とポイントが戻る');
+  const owed = async (bank) => { let n = 0; for await (const p of paginateScan({ client: db }, { TableName: BANKS[bank].BANK, ConsistentRead: true, FilterExpression: 'begins_with(pk, :j)', ExpressionAttributeValues: { ':j': 'JOURNAL#' } })) for (const j of p.Items) for (const x of j.postings) if (x.account.startsWith('ext:bank-')) n += x.amount; return n; };
+  const owes = [await owed('gekko'), await owed('umineko')];
+  assert.equal(owes[0] + owes[1], 0, String(owes));
+  ok('2 つの銀行の貸し借りは、合わせると 0', owes.join(' と '));
+
+  // 8. 段階 0 でパスキーだけを登録した人。この試験で作った口座の記録を消して、同じ状態を作る
   await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `USER#${sub(tokenT)}`, sk: 'ACCOUNT' } }));
   const none = await call(tokenT, 'get_balance', {});
   assert.equal(none.isError, true);
@@ -537,7 +602,7 @@ try {
 } finally {
   await browser.close(); callback.close();
   // この試験で作った口座だけを、名前から引いて消す。互いに振り込んでいるので、まとめて消す
-  const mine = (await Promise.all(Object.values(NAMES).map((name) => db.send(new GetCommand({ TableName: TABLE, Key: { pk: `TESTNAME#${name}`, sk: 'META' }, ConsistentRead: true })))))
-    .flatMap(({ Item }) => (Item ? [Item.userId] : []));
-  if (mine.length) console.log('後片付け', Object.values(NAMES).join('、'), JSON.stringify(await removeUsers(mine)));
+  const mine = Object.fromEntries(await Promise.all(Object.entries(BANKS).map(async ([bank, { BANK }]) => [bank, (await Promise.all(Object.values(NAMES)
+    .map((name) => db.send(new GetCommand({ TableName: BANK, Key: { pk: `TESTNAME#${name}`, sk: 'META' }, ConsistentRead: true }))))).flatMap(({ Item }) => (Item ? [Item.userId] : []))])));
+  if (Object.values(mine).flat().length) console.log('後片付け', Object.values(NAMES).join('、'), JSON.stringify(await removeUsers(mine)));
 }
