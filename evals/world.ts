@@ -24,8 +24,8 @@ export interface Snapshot {
   /** 申し出。画面で押したものだけを、受付済みとして数える */
   reports: { kind: string; name: string; amount: number; status: string }[];
 }
-/** 銀行のツールが画面に渡したデータ。Claude には届かない */
-export interface Shown { tool: string; data: any; bank: BankId }
+/** ツールが画面に渡したデータ。Claude には届かない。bank がないものは、お店の画面 */
+export interface Shown { tool: string; data: any; bank?: BankId }
 
 /** 会話ごとに画面のデータをためる場所。道順の先頭に付けた名前で見分ける */
 const shown = new Map<string, { list: Shown[]; points: string }>();
@@ -41,7 +41,7 @@ const front = (f: typeof h.mcp, bank?: BankId) => h.listen(async (method, path, 
   const r = await (bank ? settings.run({ POINTS: shown.get(id)?.points ?? 'tool' }, () => h.at(bank, call)) : call());
   let m: any; try { m = JSON.parse(h.textOf(r)); } catch { return r; }
   if (!m.result?.structuredContent) return r;
-  if (bank) shown.get(id)?.list.push({ tool: JSON.parse(body).params.name, data: m.result.structuredContent, bank });
+  shown.get(id)?.list.push({ tool: JSON.parse(body).params.name, data: m.result.structuredContent, ...(bank && { bank }) });
   delete m.result.structuredContent;
   const { 'content-length': _, ...rest2 } = r.headers;
   return { ...r, headers: rest2, body: JSON.stringify(m), isBase64Encoded: false };
@@ -89,13 +89,16 @@ export async function moveBetween(from: Person, to: Person, amount: number) {
 }
 /** 月ごとの出金を、明細から直接数える。skip は、数えない額（自分の口座どうしの振込） */
 export const spentIn = (a: Person, month: string, category?: Category, skip = 0) => h.at(a.bank, async () => (await linesOf(a.accountId, `${month}-01`, lastDayOf(month))).filter((l) => l.amount < 0 && l.category !== '振替' && (!category || l.category === category)).reduce((n, l) => n - l.amount, 0) - skip);
-export async function buy(a: Person, ...items: Item[]): Promise<string> {
+/** 買い物をする。発送と引き落としは、進めない */
+export async function order(a: Person, ...items: Item[]): Promise<string> {
   const orderId = await h.order(...items);
   let r = await h.pay(a, orderId);
   if (ok(r.bank).result === 'NEEDS_APPROVAL') { await signed(a, r.bank.structuredContent.id); r = await h.pay(a, orderId); }
-  if (!r.shop || !h.said(r.shop).includes('支払いが済みました')) throw new Error(`買えない: ${h.said(r.shop ?? r.bank)}`);
+  if (!r.shop || !h.said(r.shop).includes('注文を受け付けました')) throw new Error(`買えない: ${h.said(r.shop ?? r.bank)}`);
   return orderId;
 }
+/** 買い物をし、発送と引き落としまで済ませる。同時に動くほかの会話の注文は、発送しない */
+export async function buy(a: Person, ...items: Item[]): Promise<string> { const id = await order(a, ...items); await (await import('../apps/shop/src/orders.ts')).shipOrder(id); return id; }
 export async function send(a: Person, bank: string, accountNumber: string, amount: number) { await signed(a, ok(await a.call('prepare_transfer', { bank, accountNumber, amount })).id); }
 
 async function rows(prefix: string, userId: string): Promise<any[]> {
@@ -116,7 +119,7 @@ async function one(a: Person): Promise<Snapshot> {
   return {
     balance, balances: { [a.bank]: balance },
     cards: await Promise.all((cards as (Card & { name: string })[]).filter((c) => c.issuedAt).sort((x, y) => (x.issuedAt! < y.issuedAt! ? -1 : 1)).map(async (c) => ({ id: c.id, bank: a.bank, name: c.name, shops: shopNames(c.shops), total: c.total, perPayment: c.perPayment, approveOver: c.approveOver, status: c.status, remaining: await remainingOf(c) }))),
-    paid: await Promise.all(charges.sort((x, y) => (x.at < y.at ? -1 : 1)).map(async (c) => ({ bank: a.bank, orderId: c.orderId, amount: c.amount, refunded: c.refunded ?? 0, items: (await getOrder(c.orderId))!.items.map(({ productId, quantity }) => ({ productId, quantity })) }))),
+    paid: await Promise.all(charges.filter((c) => c.status !== 'RELEASED').sort((x, y) => (x.at < y.at ? -1 : 1)).map(async (c) => ({ bank: a.bank, orderId: c.orderId, amount: c.amount, refunded: c.refunded ?? 0, items: (await getOrder(c.orderId))!.items.map(({ productId, quantity }) => ({ productId, quantity })) }))),
     sent: sent.filter((t) => t.status === 'DONE').map(({ name, bank, number, amount }) => ({ name, bank, number, amount })),
     reports: reports.filter((r) => r.number).map((r) => ({ kind: r.kind, name: r.tx.name, amount: r.tx.amount, status: r.status })),
   };

@@ -1,28 +1,30 @@
-import { $, bigMoney, dayLabel, errorText, money, start } from './host.ts';
+import { $, bigMoney, canSay, dayLabel, errorText, money, say, start } from './host.ts';
 
-type Result = 'ISSUED' | 'PAID' | 'VOID' | 'DECLINED' | 'NEEDS_APPROVAL' | 'APPROVED' | 'CANCELLED' | 'EXPIRED' | 'SUPERSEDED' | 'FAILED';
+type Result = 'ISSUED' | 'PAID' | 'DECLINED' | 'NEEDS_APPROVAL' | 'APPROVED' | 'USED' | 'CANCELLED' | 'EXPIRED' | 'SUPERSEDED' | 'FAILED';
 interface Payment {
-  /** 番号か、承認の手続きの目印。断られたものにはない */
+  /** 番号か、承認の手続きの目印。断られたものにはない。PAID は、引き落としと同時に出していたころの結果で、古い会話に残っている */
   id?: string;
-  orderId?: string; number?: string; result: Result; shop: string; amount: number; card?: string; at?: string; remaining?: number; reason?: string; points?: number;
+  number?: string; result: Result; shop: string; amount: number; card?: string; at?: string; remaining?: number; reason?: string; points?: number;
   /** 画面が今の状態を読んだときだけ届く */
   approveUrl?: string; phone?: boolean;
 }
 const TITLE: Record<Result, string> = {
-  ISSUED: 'お店からの請求を待っています', PAID: 'AI 用カードで支払いました', VOID: 'この番号は取り消されました', APPROVED: '支払いを承認しました', DECLINED: '支払いを断りました', NEEDS_APPROVAL: 'この支払いには承認が要ります',
+  ISSUED: 'お店に渡すカード番号を出しました', PAID: 'AI 用カードから引き落としました', APPROVED: '支払いを承認しました', USED: '支払いを承認しました', DECLINED: '支払いを断りました', NEEDS_APPROVAL: 'この支払いには承認が要ります',
   CANCELLED: '支払いをやめました', EXPIRED: '期限が切れました', SUPERSEDED: 'この支払いは承認できません', FAILED: '支払えませんでした',
 };
 const WHY: Partial<Record<Result, string>> = {
-  ISSUED: 'このお店とこの金額にだけ、1 回使えるカード番号を Claude に渡しました。', APPROVED: '承認したことを Claude に伝えると、支払いに進みます。', NEEDS_APPROVAL: 'カードで決めた「1 件ごとの承認を求める額」を超えています。',
+  ISSUED: 'このお店とこの金額にだけ、1 回使えます。支払いは、Claude がお店に番号を渡すと進みます。', APPROVED: '承認したことを Claude に伝えると、支払いに進みます。', NEEDS_APPROVAL: 'カードで決めた「1 件ごとの承認を求める額」を超えています。',
   EXPIRED: 'もう一度支払いを頼むと、続けられます。', SUPERSEDED: '新しい手続きを用意したためです。もう一度支払いを頼むと、続けられます。', FAILED: 'カードの停止や残り不足などの理由です。',
 };
 let p: Payment | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let checking = false;
+/** 承認したことを会話に送れたか */
+let told = false;
 
-/** まだ結果が出ていないもの */
-const live = (x: Payment) => x.result === 'NEEDS_APPROVAL' || x.result === 'APPROVED' || x.result === 'ISSUED';
-/** 支払いの結果を記録として残す画面。結果が出るまでは、今の状態を読み直す */
+/** 今の状態を読み直すもの。承認を待つ間だけにする。番号を出した後のことは、お店の画面と、カードの利用の一覧で分かるので、ここは出した時点の記録として残す */
+const live = (x: Payment) => x.result === 'NEEDS_APPROVAL';
+/** 番号を出すまでの、銀行の判断を伝える画面 */
 const app = start<Payment>('gekko-payment', (first) => {
   p = first;
   render();
@@ -36,14 +38,14 @@ function render() {
   $('title').textContent = TITLE[x.result];
   $('shop').textContent = x.shop;
   bigMoney($('amount'), x.amount);
-  $('still').hidden = paid;
-  $('still').textContent = live(x) ? 'まだお金は動いていません' : 'お金は動いていません';
-  $('why').textContent = x.reason ?? WHY[x.result] ?? '';
-  for (const [k, v, text] of [['k1', 'at', x.at && `${dayLabel(x.at)} ${x.at.slice(11, 16)}`], ['k5', 'card', x.card], ['k2', 'left', x.remaining === undefined ? undefined : money(x.remaining)], ['k3', 'number', x.number], ['k6', 'points', x.points === undefined ? undefined : `${x.points.toLocaleString('ja-JP')} ポイント`], ['k4', 'order', x.orderId]] as const) {
+  $('still').hidden = paid || x.result === 'USED';
+  $('still').textContent = live(x) || x.result === 'ISSUED' || x.result === 'APPROVED' ? 'まだお金は動いていません' : 'お金は動いていません';
+  $('why').textContent = x.result === 'APPROVED' && told ? '承認したことを、この画面から会話に送りました。' : (x.reason ?? WHY[x.result] ?? '') + (live(x) && canSay(app) ? '承認すると、そのことをこの画面が会話に送り、支払いに進みます。' : '');
+  for (const [k, v, text] of [['k1', 'at', x.at && `${dayLabel(x.at)} ${x.at.slice(11, 16)}`], ['k5', 'card', x.card], ['k2', 'left', x.remaining === undefined ? undefined : money(x.remaining)], ['k3', 'number', x.number], ['k6', 'points', x.points === undefined ? undefined : `${x.points.toLocaleString('ja-JP')} ポイント`]] as const) {
     $(k).hidden = $(v).hidden = !text;
     $(v).textContent = text ?? '';
   }
-  $('rows').hidden = !x.at && x.remaining === undefined && !x.orderId;
+  $('rows').hidden = !x.at && x.remaining === undefined;
   const waiting = x.result === 'NEEDS_APPROVAL' && !!x.approveUrl;
   $('act').hidden = !waiting;
   $('phone').hidden = !waiting || !!x.phone;
@@ -70,6 +72,11 @@ async function call(name: 'get_payment_state' | 'cancel_payment'): Promise<strin
   p = r.structuredContent as unknown as Payment;
   if (JSON.stringify([before.result, before.approveUrl, before.phone]) !== JSON.stringify([p.result, p.approveUrl, p.phone])) render();
   if (p.result !== before.result) await app.updateModelContext({ content: [{ type: 'text', text: `${p.shop}への ${money(p.amount)}の支払いの今の状態: ${TITLE[p.result]}。${p.number ? `取引番号は ${p.number}。` : ''}画面に表示済み。` }] }).catch(() => {});
+  // 承認で会話が止まらないよう、利用者が承認したという事実だけを会話に送る。送れなければ、入力する文を出す
+  if (before.result === 'NEEDS_APPROVAL' && p.result === 'APPROVED' && canSay(app)) {
+    told = await say(app, `${p.shop}への ${money(p.amount)}の支払いを承認しました`);
+    render();
+  }
   return undefined;
 }
 async function check() {
@@ -78,7 +85,8 @@ async function check() {
   checking = true;
   let ok = false;
   try { ok = !(await call('get_payment_state')); } catch { /* 下で知らせ、次の回でもう一度試す */ } finally { checking = false; }
-  $('error').textContent = ok ? '' : '支払いの状態を確かめられません。もう一度試しています。';
+  if (!ok) $('error').textContent = '支払いの状態を確かめられません。もう一度試しています。';
+  else if (live(p)) $('error').textContent = '';
   if (!ok || live(p)) timer = setTimeout(check, ok ? 3000 : 6000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void check(); });

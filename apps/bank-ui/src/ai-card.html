@@ -12,7 +12,7 @@
 .card .shops{margin-top:.25rem;font-weight:600;overflow-wrap:anywhere;word-break:auto-phrase}.card .shops .soft{margin-right:.5rem;font-weight:400}.card dl{gap:.125rem 1rem;margin-top:.5rem;padding-top:.5rem}.card .meter{height:8px}.card .foot{display:flex;justify-content:space-between;gap:.125rem 1rem;flex-wrap:wrap;margin-top:.375rem}.state{color:var(--ink);font-weight:600}
 #limit{margin:.75rem 0 0}
 #uses{margin:.75rem 0 0;padding:.75rem 0 0;border-top:1px solid var(--rule);list-style:none}#uses li{display:flex;justify-content:space-between;gap:1rem}#uses li+li{margin-top:.35rem}#uses .n{overflow-wrap:anywhere}#uses .n .soft{display:inline-block}
-.act .quiet{order:1;flex-basis:100%}#note{margin:.75rem 0 0}#note:empty{display:none}
+.act .quiet{order:1;flex-basis:100%}#note,#held{margin:.75rem 0 0}#note:empty{display:none}
 </style></head><body>
 <div class="head"><h1 id="title">AI 用カード</h1><span class="soft bank"><!--MARK-->ゲッコー銀行（ダミー）</span></div>
 <div id="wait" class="wait" aria-hidden="true"></div>
@@ -24,5 +24,6 @@
 <dl id="source"><dt>引き落とし元</dt><dd id="from"></dd></dl>
 <p id="limit"></p>
 <ul id="uses" aria-label="最近の利用" hidden></ul>
+<p id="held" class="soft" hidden></p>
 <p id="note" class="soft" role="status"></p><button id="phone" class="quiet" hidden>スマホの画面を開く</button><div class="act" id="act"><button id="main" hidden></button><button id="second" class="sub" hidden></button></div></div><p id="error" role="alert"></p>
 <script>/*__SCRIPT__*/</script></body></html>

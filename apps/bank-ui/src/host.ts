@@ -63,10 +63,11 @@ export function accountName(app: App, changed: () => void) {
 
 export const canSay = (app: App) => !!app.getHostCapabilities()?.message;
 /** 利用者の発言として会話に送る。送れなければ、手で入力してもらう文を出す */
-export async function say(app: App, text: string) {
+export async function say(app: App, text: string): Promise<boolean> {
   const buttons = [...document.querySelectorAll('button')].filter((b) => !b.disabled);
   for (const b of buttons) b.disabled = true;
   const r = await app.sendMessage({ role: 'user', content: [{ type: 'text', text }] }).catch(() => ({ isError: true }));
   for (const b of buttons) b.disabled = false;
   $('error').textContent = r.isError ? `会話に送れませんでした。「${text}」と入力してください。` : '';
+  return !r.isError;
 }

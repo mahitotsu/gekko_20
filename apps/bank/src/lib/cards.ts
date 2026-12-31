@@ -25,13 +25,17 @@ export interface Plan extends Signed {
   accountId: string; fromLast4: string; fromNumber: string; cards: PlannedCard[];
   status: 'PENDING' | 'CANCELLED' | 'FAILED' | 'DONE'; doneAt?: string;
 }
+/** 承認したが、まだ引き落としていない支払い。お店が発送して確定すると引き落とし、取り消しか期限切れで消える */
+export interface Hold { shop: string; orderId: string; amount: number; at: string }
 export interface Card extends CardTerms {
   id: string; userId: string; accountId: string; fromLast4: string; fromNumber: string; pocketId: string;
   /** 複数枚にする前のカードにはない */
   name?: string;
   /** ACTIVE、STOPPED、CLOSED のほかは、複数枚にする前に、発行されずに終わったもの */
   status: 'PENDING' | 'CANCELLED' | 'FAILED' | 'ACTIVE' | 'STOPPED' | 'CLOSED';
-  /** 支払い、返金、状態の変更のたびに増える。解約のときに、残額を読んでから移すまでに変化がないことを確かめる */
+  /** 押さえている支払い。帳簿には、引き落とすまで書かない。解約した後も、結果が決まるまで残る */
+  holds?: Hold[];
+  /** 支払いの承認、引き落とし、返金、状態の変更のたびに増える。残りを読んでから書くまでに、変化がないことを確かめる */
   rev: number;
   issuedAt?: string; closedAt?: string;
 }
@@ -79,7 +83,16 @@ export async function openCardNamed(userId: string, name: string): Promise<OpenC
   return c;
 }
 export const NO_CARDS = '使える AI 用カードはありません。';
-export const remainingOf = (c: { pocketId: string }) => balanceOf(c.pocketId);
+export const heldBy = (c: Card) => (c.holds ?? []).reduce((n, h) => n + h.amount, 0);
+/** 今のカードと、使える残り。置き場所のお金から、押さえている額を引く。お金が動くと必ず版が変わるので、2 つを読む間に変化がなければ、つじつまが合う */
+export async function pocketOf(id: string): Promise<{ card: Card; remaining: number }> {
+  for (let before = (await readCard(id))!; ;) {
+    const balance = await balanceOf(before.pocketId), card = (await readCard(id))!;
+    if (card.rev === before.rev) return { card, remaining: balance - heldBy(card) };
+    before = card;
+  }
+}
+export const remainingOf = async (c: { id: string }) => (await pocketOf(c.id)).remaining;
 
 export interface Want { name?: string; total: number; perPayment: number; approveOver?: number; shops: string[]; days: number }
 /** 呼び名がなければ、店の名前を使う */
@@ -172,7 +185,7 @@ export async function executePlan(p: Plan): Promise<ApprovalStatus> {
   }
   return (await getPlan(p.id))!.status;
 }
-const pause = (attempt: number) => new Promise((r) => setTimeout(r, 30 * (attempt + 1) * (0.5 + Math.random())));
+export const pause = (attempt: number) => new Promise((r) => setTimeout(r, 30 * (attempt + 1) * (0.5 + Math.random())));
 
 /** 解除の承認を待っている間に、そのカードを停止や解約したら、承認は使えなくする */
 async function cancelPendingResume(userId: string, cardId: string): Promise<void> {
@@ -201,14 +214,14 @@ export async function stopCard(userId: string, cardId: string): Promise<OpenCard
   }
 }
 
-/** 解約し、残額を普通預金に戻す。承認は要らない。戻した額を返す。同時に解約しても、戻すのは 1 回だけ */
+/** 解約し、残額を普通預金に戻す。承認は要らない。戻した額を返す。押さえている額は、引き落とすか取り消されるまで残す。同時に解約しても、戻すのは 1 回だけ */
 export async function closeCard(userId: string, cardId: string): Promise<{ card: Card; returned: number }> {
   await ownOpenCard(userId, cardId);
   for (let attempt = 0; attempt < 12; attempt++) {
-    const c = (await readCard(cardId))!;
+    const { card: c, remaining: returned } = await pocketOf(cardId);
     if (c.status === 'CLOSED') return { card: c, returned: await returnedBy(c.id) };
     await cancelPendingResume(userId, c.id);
-    const [wallet, returned] = [await walletOf(userId), await remainingOf(c)];
+    const wallet = await walletOf(userId);
     const at = nowJst();
     const together: TransactItems = [
       // カードを読んだ後に支払いや返金があれば、残額が変わっているので、読み直す

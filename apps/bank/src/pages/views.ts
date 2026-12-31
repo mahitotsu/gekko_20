@@ -60,7 +60,7 @@ export const paymentView = (x: PayCheck, remaining: number, now: number): Approv
   facts: [{ label: '支払い先', name: x.shopName }, { label: 'AI 用カード', name: x.cardName }],
   rows: [['カードの残り', yen(remaining)]],
   note: '承認すると、このお店とこの金額に 1 回だけ使えるカード番号を、Claude に渡せるようになります。何を買うかは銀行では分からないので、会話かお店で確かめてください。',
-  minutes: minutesTo(x.expiresAt, now), done: '支払いを承認しました', after: '会話に戻って、承認したことを Claude に伝えると、支払いに進みます。',
+  minutes: minutesTo(x.expiresAt, now), done: '支払いを承認しました', after: '会話に戻ると、支払いに進みます。進まないときは、承認したことを Claude に伝えてください。',
 });
 
 /** 振込を承認したが、相手の銀行からまだ答えがないときに、済んだときの文の代わりに出す */

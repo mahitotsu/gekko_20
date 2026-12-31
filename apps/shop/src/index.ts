@@ -1,10 +1,15 @@
 /** ダミーのお店。Claude 用の MCP サーバーと、決済会社が読む公開鍵。ログインはなく、個人情報も受け取らない */
+import { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { fromResponse, toRequest, type UrlEvent, type UrlResult } from '../../bank/src/lib/lambda-http.ts';
+import { env } from '../../bank/src/lib/db.ts';
+import { registerScreens, screen } from '../../bank/src/lib/screen.ts';
+import orderHtml from '../../bank-ui/dist/order.html';
+import icon from '../dist/icon.txt';
 import { MARKET, PRODUCTS, SHOPS, shopName } from './catalog.ts';
 import { publicKeys } from './keys.ts';
-import { MAX_QUANTITY, ShopError, createOrder, getOrder, payOrder, returnOrder, statusOf, type Order } from './orders.ts';
+import { MAX_QUANTITY, ShopError, createOrder, getOrder, payOrder, returnOrder, statusOf, type Order, type Payment } from './orders.ts';
 
 const yen = (n: number) => `${n.toLocaleString('ja-JP')}円`;
 const say = (text: string) => ({ content: [{ type: 'text' as const, text }] });
@@ -12,14 +17,25 @@ const refuse = (e: unknown) => {
   if (e instanceof ShopError) return { isError: true, ...say(e.message) };
   throw e;
 };
-const STATUS = { UNPAID: '未払い', PAID: '支払い済み。発送の準備中', REFUNDED: '返品済み。代金は支払いに使ったカードに返金した', EXPIRED: '支払いの期限が過ぎた。買うには注文を作り直す' };
+const ADDRESS = '月見市ひだまり町 1-2-3';
+const STATUS = {
+  UNPAID: '未払い', ACCEPTED: '注文受付。支払いは承認済みで、発送の準備中。代金は、発送のときに引き落とされる', SHIPPING: '発送の手続き中', PAID: '発送済み。代金の引き落としも済んだ',
+  CANCELLING: '取り消しの手続き中', CANCELLED: '取り消し済み。代金は引き落とされていない', REFUNDED: '返品済み。代金は支払いに使ったカードに返金した', EXPIRED: '支払いの期限が過ぎた。買うには注文を作り直す',
+};
 const describe = (o: Order) => [
   `注文番号（注文 ID）: ${o.id}`, ...(o.number ? [`取引番号: ${o.number}`] : []), `お店: ${shopName(o.shop)}`, ...o.items.map((i) => `- ${i.name} ${yen(i.price)} × ${i.quantity}`),
-  `合計: ${yen(o.amount)}（税込み、送料なし）`, `状態: ${STATUS[statusOf(o)]}`, 'お届け先: 月見市ひだまり町 1-2-3（架空の固定の住所）',
+  `合計: ${yen(o.amount)}（税込み、送料なし）`, `状態: ${o.asking ? '支払いを確かめている途中' : o.lapsed ? 'カード会社が引き落としを受け付けなかったため、発送せずに取り消した。代金は引き落とされていない' : STATUS[statusOf(o)]}`, `お届け先: ${ADDRESS}（架空の固定の住所）`,
 ].join('\n');
 
+const orderScreen = screen('kokage', 'order', 'ご注文', orderHtml);
+/** 画面に渡す注文。カード番号と、銀行を見分ける番号は渡さない */
+const viewOf = ({ result, already, order: o }: Payment) => ({
+  state: result !== 'PAID' ? result : already ? 'ALREADY' : 'ACCEPTED', shop: shopName(o.shop), items: o.items.map(({ name, price, quantity }) => ({ name, price, quantity })), amount: o.amount, address: ADDRESS, orderId: o.id,
+});
+
 function build(): McpServer {
-  const server = new McpServer({ name: 'kokage-market', title: MARKET, version: '0.1.0' }, { capabilities: { tools: { listChanged: false } } });
+  const server = new McpServer({ name: 'kokage-market', title: MARKET, version: '0.1.0', icons: [{ src: icon, mimeType: 'image/png', sizes: ['128x128'] }] }, { capabilities: { tools: { listChanged: false }, resources: { listChanged: false } } });
+  registerScreens(server, 'kokage', [orderScreen], 'ui://kokage/{file}', env('CONNECTOR_URL'));
   const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   const orderId = z.string().max(64).describe('create_order が返した注文 ID');
 
@@ -55,16 +71,16 @@ function build(): McpServer {
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, async ({ items }) => createOrder(items).then((o) => say(describe(o)), refuse));
 
-  server.registerTool('pay_order', {
+  registerAppTool(server, 'pay_order', {
     title: '注文の代金を払う',
-    description: '注文の代金を、カード番号で支払う。カード番号は、利用者の銀行が、このお店とこの金額のために出した 1 回限りのものを使う。利用者が買うよう頼んだ注文にだけ使う。同じ注文をもう一度払おうとしても、2 重には引き落とさない。',
-    inputSchema: z.object({ orderId, cardNumber: z.string().max(40).describe('16 桁のカード番号') }),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
-  }, async ({ orderId: id, cardNumber }) => payOrder(id, cardNumber).then(({ result, order, already }) => say([
-    result === 'PAID' ? (already ? 'この注文は支払い済みです。2 重には引き落としていません。' : '支払いが済みました。')
+    description: '注文の代金を、カード番号で支払う。カード番号は、利用者の銀行が、このお店とこの金額のために出した 1 回限りのものを使う。利用者が買うよう頼んだ注文にだけ使う。同じ注文をもう一度払おうとしても、2 重には払わない。支払いが承認されると注文を受け付け、代金は、お店が発送したときに引き落とされる。',
+    inputSchema: { orderId, cardNumber: z.string().max(40).describe('16 桁のカード番号') },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }, _meta: { ui: { resourceUri: orderScreen.uri } },
+  }, async ({ orderId: id, cardNumber }) => payOrder(id, cardNumber).then((p) => { const { result, order, already } = p; return { ...say([
+    result === 'PAID' ? (already ? 'この注文は受け付け済みです。2 重には支払っていません。' : '支払いが承認され、注文を受け付けました。代金は、発送のときに引き落とされます。')
       : result === 'DECLINED' ? 'このカード番号では支払えませんでした。お金は動いていません。理由は、お店には知らされません。カードを発行した銀行で確かめてください。'
-        : '引き落とされたかを、まだ確かめられません。同じカード番号で、もう一度 pay_order を呼んでください。2 重には引き落としません。',
-    describe(order)].join('\n')), refuse));
+        : '支払いが承認されたかを、まだ確かめられません。同じカード番号で、もう一度 pay_order を呼んでください。2 重には支払いません。',
+    describe(order)].join('\n')), structuredContent: viewOf(p) }; }, refuse));
 
   server.registerTool('get_order', {
     title: '注文を見る', description: '注文の中身と、支払いの状態を調べる。', inputSchema: z.object({ orderId }), annotations: read,
@@ -74,8 +90,8 @@ function build(): McpServer {
   });
 
   server.registerTool('return_order', {
-    title: '返品する',
-    description: '支払い済みの注文を、まるごと返品し、代金を返金する。利用者が返品を頼んだときだけ使う。一部だけの返品はできない。',
+    title: '注文の取り消しと返品',
+    description: '支払った注文を、まるごと取り消すか、返品する。発送の前なら取り消しになり、代金は引き落とされない。発送の後なら返品になり、代金を返金する。利用者が取り消しか返品を頼んだときだけ使う。一部だけの返品はできない。',
     inputSchema: z.object({ orderId }), annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, async ({ orderId: id }) => returnOrder(id).then((o) => say(describe(o)), refuse));
   return server;

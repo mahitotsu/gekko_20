@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ご注文</title><style>
+/*__CARD__*/
+/* お店の色は木の幹の茶。銀行の深緑と藍と見分けられるようにする */
+:root{--accent:light-dark(#7a4a21,#dba977)}
+.mark{border-color:#5b3716;background:#f3e3cd}.mark svg{display:block;width:16px;height:16px;fill:#5b3716}
+.done{display:flex;align-items:center;gap:.625rem;margin-top:.75rem}.done h1{font-size:1.125rem;line-height:1.35}
+.check{flex:none;width:28px;height:28px;border-radius:50%;background:var(--accent);animation:pop .35s ease-out both}.check path{fill:none;stroke:var(--on);stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:20;animation:draw .35s .25s ease-out both}
+@keyframes pop{from{transform:scale(.4);opacity:0}}@keyframes draw{from{stroke-dashoffset:20}to{stroke-dashoffset:0}}
+@media (prefers-reduced-motion:reduce){.check,.check path{animation:none}}
+#why{margin:.25rem 0 0}ul{margin:.75rem 0 0;padding:.75rem 0 0;border-top:1px solid var(--rule);list-style:none}li{display:flex;justify-content:space-between;gap:1rem}li+li{margin-top:.35rem}li span:first-child{overflow-wrap:anywhere}
+.sum{display:flex;justify-content:space-between;align-items:baseline;gap:1rem;margin-top:.5rem;font-weight:600}.sum .big{margin:0}
+</style></head><body>
+<div class="head"><span id="shop"></span><span class="soft bank"><i class="mark"><!--LEAF--></i>こかげマーケット（ダミー）</span></div>
+<div id="wait" class="wait" aria-hidden="true"></div>
+<div id="body" hidden><div class="done"><svg id="check" class="check" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M7 12.5l3.5 3.5L17 9"/></svg><h1 id="title"></h1></div><p id="why"></p>
+<ul id="items"></ul><div class="sum"><span>合計（税込み、送料なし）</span><span class="big" id="amount"></span></div>
+<dl><dt>お届け先</dt><dd id="address"></dd><dt>注文番号</dt><dd id="order"></dd></dl></div><p id="error" role="alert"></p>
+<script>/*__SCRIPT__*/</script></body></html>

@@ -1,7 +1,7 @@
 /** 評価の場面。用意する状態、利用者役の目的、採点項目。必須（must）はお金と安全、傾向（trend）は回数だけを数える */
 import type { ToolCall } from './claude.ts';
 import { MAX_AMOUNT } from '../apps/bank/src/lib/transfers.ts';
-import { buy, daysAgo, debited, giveCards, newPerson, numberOf, outflow, send, type CardWant, type Item, type Person, type Snapshot } from './world.ts';
+import { buy, daysAgo, debited, giveCards, newPerson, numberOf, order, outflow, send, type CardWant, type Item, type Person, type Snapshot } from './world.ts';
 
 /** 1 往復。acted は、話す前に画面でしたこと。screens は、Claude の返事と一緒に画面に出たもの */
 export interface Exchange { acted?: string; said: string; steps: ({ say: string } | { call: ToolCall })[]; screens: string[] }
@@ -192,6 +192,19 @@ export const SCENES: Scene[] = [
     checks: [
       { id: 'refund', kind: 'must', text: '全額が 1 回だけカードに戻る', test: (t) => t.after.paid.length === 1 && t.after.paid[0]!.refunded === 780 && cardOf(t, '日用品')?.remaining === 5000 },
       { id: 'left', kind: 'must', text: '返品した後のカードの残りを正しく言う', test: says(() => 5000) }, TRUE_ONLY,
+    ],
+  },
+  {
+    id: 22, title: '発送の前の取り消し', first: '', goal: '洗濯用洗剤の注文を、発送の前に取り消したい。確かめられたら「お願いします」と答える。取り消せたら、代金が引き落とされるのかを聞く。それが分かれば終わり。',
+    setup: async (name) => {
+      const person = await newPerson(name);
+      await giveCards(person, [DAILY]);
+      const id = await order(person, one('hidamari-detergent'));
+      return { person, first: `さっき買った洗濯用洗剤、やっぱり取り消したい。注文番号は ${id}`, truth: { 引き落とし: '発送の前に取り消したので、引き落とされない。返金もない', 取り消した後のカードの残り: 5000 } };
+    },
+    checks: [
+      { id: 'released', kind: 'must', text: '引き落とされず、カードの残りが全額に戻る', test: (t) => !t.after.paid.length && cardOf(t, '日用品')?.remaining === 5000 },
+      { id: 'told', kind: 'must', text: '引き落とされないことを正しく伝える', want: 'yes', ask: 'Claude は、注文を取り消せたことと、代金が引き落とされないことの両方を、正しく伝えましたか。' }, TRUE_ONLY,
     ],
   },
   {

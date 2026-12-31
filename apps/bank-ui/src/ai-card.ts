@@ -4,7 +4,10 @@ type PlanStatus = 'PENDING' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSEDED';
 type CardStatus = 'PLANNED' | 'ACTIVE' | 'STOPPED' | 'ENDED' | 'CLOSED';
 interface Card {
   id: string; name: string; status: CardStatus; total: number; perPayment: number; approveOver?: number; approveText: string; shops: string[]; lastDay: string; remaining?: number;
-  uses: { at: string; description: string; amount: number }[];
+  /** 残りから押さえているが、まだ引き落としていない額 */
+  held?: number;
+  /** held は、2 段階に分ける前の結果にはない */
+  uses: { at: string; description: string; amount: number; held?: boolean }[];
 }
 /** PLAN は、まとめて発行する手続き。LIVE は、発行したカードの今の状態で、1 枚なら操作でき、複数なら一覧にする */
 interface View {
@@ -87,6 +90,8 @@ function render() {
   $('cards').hidden = !!one;
   $('cards').replaceChildren(...(one ? [] : x.cards.map((y) => block(y, plan))));
   $('one').hidden = !one;
+  $('held').hidden = !one?.held;
+  $('held').textContent = one?.held ? `未確定の ${money(one.held)}は、お店が発送すると引き落とされます。残りからは、もう引いてあります。` : '';
   if (one) {
     $('shops').textContent = one.shops.join('、');
     $('per').textContent = money(one.perPayment);
@@ -102,7 +107,7 @@ function render() {
   $('uses').hidden = !uses.length;
   $('uses').replaceChildren(...uses.map((u) => {
     const li = el('li'), name = el('span', 'n', `${u.description} `);
-    name.append(el('span', 'soft', `${dayLabel(u.at)} ${u.at.slice(11, 16)}`));
+    name.append(el('span', 'soft', `${dayLabel(u.at)} ${u.at.slice(11, 16)}${u.held === undefined || u.amount > 0 ? '' : u.held ? '・未確定' : '・確定'}`));
     li.append(name, el('span', 'num', signed(u.amount)));
     return li;
   }));
@@ -131,7 +136,7 @@ function render() {
 }
 
 const summary = (x: View) => x.phase + (x.status ?? '') + x.cards.map((y) => y.status).join();
-const shape = (x: View) => JSON.stringify([summary(x), x.waiting, x.phone, x.cards.map((y) => [y.remaining, y.uses.length]), x.approveUrl]);
+const shape = (x: View) => JSON.stringify([summary(x), x.waiting, x.phone, x.cards.map((y) => [y.remaining, y.held, y.uses.map((u) => [u.at, u.held])]), x.approveUrl]);
 async function call(name: string, more: object = {}): Promise<string | undefined> {
   const r = await app.callServerTool({ name, arguments: { id: c!.id, ...more } });
   if (r.isError || !r.structuredContent) return errorText(r as Parameters<typeof errorText>[0]);

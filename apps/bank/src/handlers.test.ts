@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { todayJst } from '@gekko/core';
 import { accountOf } from './lib/bank.ts';
-import { approve, at, auth, event, order, pathOf, pay, person, rpc, said, shop, start, stop, visit } from './lib/harness.ts';
+import { approve, at, auth, event, order, pathOf, pay, person, rpc, said, ship, shop, start, stop, visit } from './lib/harness.ts';
 import { noteFor } from './pages/views.ts';
 
 beforeAll(start);
@@ -44,17 +44,20 @@ describe('入り口から通しで', () => {
     expect(said(ok.bank)).toMatch(/990001\d{10}[\s\S]*まだ支払っておらず[\s\S]*支払うと 4,204円/);
     expect(JSON.stringify(ok.bank.structuredContent)).not.toMatch(/990001/);
     expect(Object.keys(ok.bank.structuredContent).sort()).toEqual(['amount', 'card', 'id', 'remaining', 'result', 'shop']);
-    expect([said(ok.shop), await done(b)]).toEqual([expect.stringMatching(/支払いが済みました[\s\S]*取引番号/), undefined]);
-    expect(await done()).toMatchObject({ result: 'PAID', remaining: 4204, orderId: bought, number: said(ok.shop).match(/取引番号: (\S+)/)![1] });
+    expect([said(ok.shop), await done(b)]).toEqual([expect.stringMatching(/支払いが承認され、注文を受け付けました[\s\S]*取引番号/), undefined]);
+    expect(await done()).toMatchObject({ result: 'HELD', remaining: 4204, orderId: bought, number: said(ok.shop).match(/取引番号: (\S+)/)![1] });
     // 会話の中のカードと承認ページは、同じ説明を出す
     expect([made.structuredContent.note, page.text.includes(noteFor(false))]).toEqual([noteFor(false), true]);
     const no = (await pay(a, await order({ productId: 'hidamari-towel', quantity: 1 }))).bank;
     expect(said(no)).toMatch(/番号を出すのを断った。お金は動いていない。理由: 1 回の上限 2,000円/);
     expect((await pay(a, await order({ productId: 'tsukiakari-battery', quantity: 1 }))).bank.structuredContent.result).toBe('DECLINED');
     expect((await pay(b, await order({ productId: 'hidamari-soap', quantity: 1 }))).bank.structuredContent.result).toBe('DECLINED');
-    expect(said(await a.call('get_ai_card'))).toMatch(/残り 4,204円（使った額 796円）[\s\S]*ひだまり日用品店 796円/);
+    const seen = await a.call('get_ai_card');
+    expect(said(seen)).toMatch(/残り 4,204円（使った額 796円。うち未確定 796円 は、[\s\S]*ひだまり日用品店 796円（未確定）/);
+    expect(seen.structuredContent.cards[0]).toMatchObject({ held: 796, uses: [{ amount: -796, held: true }] });
+    expect(JSON.stringify(seen)).not.toContain(bought);
 
-    expect(said(await a.call('stop_ai_card'))).toContain('停止した');
+    expect(said(await a.call('stop_ai_card'))).toMatch(/停止した[\s\S]*未確定の支払い 796円 は止まらず/);
     expect((await b.call('prepare_card_resume', { id, card: (await only()).id })).isError).toBe(true);
     const r = (await a.call('prepare_card_resume', { id, card: (await only()).id })).structuredContent;
     expect(r).toMatchObject({ phase: 'LIVE', waiting: 'resume', cards: [{ status: 'STOPPED' }] });
@@ -63,7 +66,9 @@ describe('入り口から通しで', () => {
     expect((await only()).status).toBe('STOPPED');
     expect((await approve(a, pathOf(r.approveUrl))).status).toBe(200);
     expect((await only()).status).toBe('ACTIVE');
-    expect(said(await a.call('close_ai_card'))).toContain('残額の 4,204円 を普通預金に戻した');
+    await ship();
+    expect(said(await a.call('get_ai_card'))).toMatch(/（使った額 796円）[\s\S]*ひだまり日用品店 796円（確定）/);
+    expect(said(await a.call('close_ai_card'))).toMatch(/残額の 4,204円 を普通預金に戻した。このカード/);
     expect(await a.balance()).toBe(before - 796);
     expect((await only()).status).toBe('CLOSED');
   });
@@ -94,9 +99,9 @@ describe('入り口から通しで', () => {
     expect((await approve(a, path)).status).toBe(200);
     // 承認だけでは払わない。もう一度頼むと、番号が出て払える
     expect((await state()).structuredContent).toMatchObject({ result: 'APPROVED', remaining: 30_000 });
-    expect(said((await pay(a, rice)).shop)).toContain('支払いが済みました');
-    expect((await state()).structuredContent).toMatchObject({ result: 'PAID', remaining: 26_720 });
-    expect(said(await rpc(shop, '/mcp', { name: 'get_order', arguments: { orderId: rice } }))).toContain('支払い済み');
+    expect(said((await pay(a, rice)).shop)).toContain('注文を受け付けました');
+    expect((await state()).structuredContent).toMatchObject({ result: 'USED', remaining: 26_720 });
+    expect(said(await rpc(shop, '/mcp', { name: 'get_order', arguments: { orderId: rice } }))).toContain('注文受付');
     expect((await visit('GET', path)).text).toContain('この支払いの承認は、もう済んでいます。');
     // 取りやめた支払いは、承認できない。止めたカードの支払いは、承認しても払わない
     const again = async () => (await pay(a, await order({ productId: 'asatsuyu-rice', quantity: 1 }))).bank.structuredContent.id;
@@ -178,6 +183,12 @@ describe('入り口から通しで', () => {
     expect([list.split('当てはまること')[1]!.includes('「日用品」'), list.split('当てはまること')[1]!.includes('「食費」')]).toEqual([true, false]);
     expect(said(await a.call('get_ai_card', { card: '食費' }))).not.toContain(FACTS);
 
+    // 引き落とすまでは、出金の合計に入れず、未確定として別に伝える
+    const early = said(await a.call('read_transactions', { month }));
+    expect(early).toMatch(/未確定の支払い 2 件[\s\S]*出金の合計には入れていない[\s\S]*日用品 -796/);
+    expect(early).not.toContain('うち AI 用カードでの買い物');
+    expect(said(await a.call('read_transactions', { month, direction: 'in' }))).not.toContain('未確定');
+    await ship();
     const [r, l, t] = [await a.call('get_balance'), await a.call('list_transactions', { month }), said(await a.call('read_transactions', { month }))];
     const { out, cardSpent, setAside } = l.structuredContent;
     expect([out - start.out, cardSpent, setAside, l.structuredContent.in]).toEqual([cardSpent, cardSpent, 6000, start.in]);
@@ -223,8 +234,20 @@ describe('入り口から通しで', () => {
     expect([tool(tools).includes('5% のポイントが付く'), tool((await g.list()).tools).includes('ポイント')]).toEqual([true, false]);
     const paid = await pay(u, await order({ productId: 'hidamari-detergent', quantity: 1 }));
     expect(said(paid.bank)).toMatch(/990002\d{10}/);
+    await ship();
     expect((await u.call('get_payment_state', { id: paid.bank.structuredContent.id })).structuredContent).toMatchObject({ result: 'PAID', points: 39 });
     expect(said(await u.call('get_ai_card'))).toContain('たまっているポイント: 39 ポイント');
+  });
+  it('お店の画面は、受け付けた、受け付け済み、断られたを伝え、カード番号を渡さない', async () => {
+    const a = await person('寅'), c = await a.call('prepare_ai_card', WANT);
+    await approve(a, `/approve/${c.structuredContent.id}`);
+    const id = await order({ productId: 'hidamari-tissue', quantity: 2 }), first = (await pay(a, id)).shop;
+    expect(first.structuredContent).toEqual({ state: 'ACCEPTED', shop: 'ひだまり日用品店', items: [{ name: 'ティッシュペーパー 5 箱', price: 398, quantity: 2 }], amount: 796, address: '月見市ひだまり町 1-2-3', orderId: id });
+    expect((await pay(a, id)).shop.structuredContent.state).toBe('ALREADY');
+    const no = await rpc(shop, '/mcp', { name: 'pay_order', arguments: { orderId: await order({ productId: 'hidamari-tissue', quantity: 1 }), cardNumber: '9900010000000000' } });
+    expect(no.structuredContent.state).toBe('DECLINED');
+    for (const x of [first, no]) expect(JSON.stringify(x)).not.toMatch(/99000[12]/);
+    expect(said(await rpc(shop, '/mcp', { name: 'return_order', arguments: { orderId: id } }))).toContain('取り消し済み。代金は引き落とされていない');
   });
   it('画面の URI は中身が変わると変わり、前の版の URI でも今の画面を返す', async () => {
     const a = await person('己');
@@ -248,6 +271,14 @@ describe('入り口から通しで', () => {
     expect(await ask('get_product', { productId: 'nothing' })).toContain('その商品はありません');
     const mixed = await rpc(shop, '/mcp', { name: 'create_order', arguments: { items: [{ productId: 'hidamari-soap', quantity: 1 }, { productId: 'asatsuyu-jam', quantity: 1 }] } });
     expect(said(mixed)).toContain('同じお店の商品だけ');
+    // 画面を持つのは支払いだけ。前の版の URI でも、今の画面を返す
+    const list = (await rpc(shop, '/mcp', {}, {}, {}, 'tools/list')).tools, uri = list.find((t: any) => t.name === 'pay_order')._meta.ui.resourceUri;
+    expect([uri, list.filter((t: any) => t._meta?.ui).length]).toEqual([expect.stringMatching(/^ui:\/\/kokage\/order\.[0-9a-f]{10}\.html$/), 1]);
+    const read = async (x: string) => (await rpc(shop, '/mcp', { uri: x }, { 'mcp-name': x }, {}, 'resources/read')).contents?.[0];
+    expect((await read(uri)).text).toContain('こかげマーケット');
+    expect((await read(uri)).text).not.toMatch(/ゲッコー|うみねこ/);
+    expect((await read('ui://kokage/order.html')).text).toBe((await read(uri)).text);
+    expect(await read('ui://kokage/other.html')).toBeUndefined();
     const keys = JSON.parse((await shop(event('GET', '/.well-known/jwks.json'))).body).keys;
     expect(keys).toHaveLength(5);
     for (const k of keys) expect(k.d).toBeUndefined();
@@ -255,6 +286,6 @@ describe('入り口から通しで', () => {
     const { tools: all } = await rpc(shop, '/mcp', {}, {}, {}, 'tools/list');
     const o = await order({ productId: 'hidamari-tissue', quantity: 1 }), replies = [await ask('get_order', { orderId: o }), await ask('pay_order', { orderId: o, cardNumber: '9900020000000000' })];
     expect(JSON.stringify([all, replies])).not.toMatch(/ゲッコー|うみねこ|gekko|umineko/i);
-    for (const p of ['/card/charge', '/card/void', '/card/refund']) expect((await auth(event('POST', p, 'x.y.z', { 'content-type': 'application/jose' }))).statusCode).toBe(401);
+    for (const p of ['/card/charge', '/card/void', '/card/capture', '/card/release', '/card/refund']) expect((await auth(event('POST', p, 'x.y.z', { 'content-type': 'application/jose' }))).statusCode).toBe(401);
   });
 });

@@ -7,6 +7,7 @@ import { CARD_LIMITS, addDays, customerIdOf, todayJst, type Journal, type Line }
 import { journalKey, linesOf, type Account } from './bank.ts';
 import type { OpenCard } from './cards.ts';
 import { db, env } from './db.ts';
+import { HOLD_DAYS } from './payments.ts';
 
 export interface Sum { category: string; amount: number }
 /** 画面と文字に出す合計 */
@@ -52,9 +53,9 @@ async function pocketsIn(accountId: string, moves: Line[]): Promise<string[]> {
 
 /** from から to まで（両端を含む）。open は、その人の解約していないカード */
 export async function activityOf(a: Account, from: string, to: string, open: OpenCard[]): Promise<Activity> {
-  // 買い物に使えるのは発行から daysMax 日後まで。その分さかのぼれば、期間の中の買い物は、必ずこの中の発行につながる。
+  // 買い物に使えるのは発行から daysMax 日後までで、引き落としはその HOLD_DAYS 日後まで。その分さかのぼれば、期間の中の買い物は、必ずこの中の発行につながる。
   // それより前に発行したカードに入った返金は、まだ開いているカードか、その後の解約の戻しからたどれる
-  const wide = await linesOf(a.accountId, addDays(from, -CARD_LIMITS.daysMax - 1), todayJst());
+  const wide = await linesOf(a.accountId, addDays(from, -CARD_LIMITS.daysMax - HOLD_DAYS - 1), todayJst());
   const pockets = new Set([...open.map((c) => c.pocketId), ...await pocketsIn(a.accountId, wide.filter(isMove))]);
   const cardLines = (await Promise.all([...pockets].map((p) => linesOf(p, from, to)))).flat().filter((l) => !isMove(l)).sort((x, y) => (x.at < y.at ? 1 : x.at > y.at ? -1 : 0));
   const lines = wide.filter((l) => l.at.slice(0, 10) >= from && l.at.slice(0, 10) <= to);

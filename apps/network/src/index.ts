@@ -17,10 +17,11 @@ async function relay(paper: Paper, jws: string): Promise<Answer> {
   const { by, claims: { sub, amount, payment, issuer, refundId, number } } = await verify(jws, paper, env('MERCHANT_ORIGIN'), env('NETWORK_ORIGIN'));
   const merchant = merchantOf(by);
   if (!merchant) throw new UnknownSignerError();
-  const prefix = paper === 'refund' ? String(issuer) : typeof payment === 'string' && CARD_NUMBER.test(payment) ? issuerOf(payment) : '';
+  // 承認の後の文書は、番号の全桁を持たない。お店が残した先頭 6 桁で見分ける
+  const after = paper !== 'charge' && paper !== 'void', prefix = after ? String(issuer) : typeof payment === 'string' && CARD_NUMBER.test(payment) ? issuerOf(payment) : '';
   const bank = Object.hasOwn(banks(), prefix) ? banks()[prefix]! : undefined;
   if (!bank) return { approved: false };
-  const claims = { merchant: merchant.id, amount, ...(paper === 'refund' ? { refundId, number } : { payment }) };
+  const claims = { merchant: merchant.id, amount, ...(after ? { number, ...(paper === 'refund' && { refundId }) } : { payment }) };
   return send(new URL(`/card/${paper}`, bank), await ring.sign(NETWORK, bank, paper, sub, claims), 5000);
 }
 
@@ -31,7 +32,7 @@ export const handler = async (event: UrlEvent): Promise<UrlResult> => {
   const { rawPath: path, requestContext: { http: { method } } } = event;
   try {
     if (method === 'GET' && path === '/.well-known/jwks.json') return json(await ring.publicKeys(), 200, 'public, max-age=300');
-    const paper = method === 'POST' ? path.match(/^\/(charge|void|refund)$/)?.[1] as Paper | undefined : undefined;
+    const paper = method === 'POST' ? path.match(/^\/(charge|void|capture|release|refund)$/)?.[1] as Paper | undefined : undefined;
     if (!paper) return json({ error: 'not found' }, 404);
     const body = await toRequest(event).text();
     return body.length > MAX_BODY ? json({ error: '長すぎます' }, 413) : json(await relay(paper, body));

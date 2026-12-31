@@ -70,7 +70,7 @@ export async function start() {
   second.ISSUER = await listen((method, path, body, headers) => at('umineko', () => linked(path, body, () => auth(event(method, path, body, headers)))));
   second.BANK_PEERS = JSON.stringify({ gekko: { origin: issuer, signer: 'gekko' } });
   process.env.BANK_PEERS = JSON.stringify({ umineko: { origin: second.ISSUER, signer: 'umineko' } });
-  Object.assign(process.env, { ISSUER: issuer, BANK_ORIGINS: JSON.stringify({ 990001: issuer, 990002: second.ISSUER }), RESOURCE, PUBLIC_HOST: HOST });
+  Object.assign(process.env, { CONNECTOR_URL: 'https://shop.test/mcp', ISSUER: issuer, BANK_ORIGINS: JSON.stringify({ 990001: issuer, 990002: second.ISSUER }), RESOURCE, PUBLIC_HOST: HOST });
   [mcp, auth, shop, network] = (await Promise.all([import('../mcp/index.ts'), import('../auth/index.ts'), import('../../../shop/src/index.ts'), import('../../../network/src/index.ts')])).map((m) => m.handler) as [Handler, Handler, Handler, Handler];
 }
 export const stop = () => servers.forEach((s) => s.close());
@@ -119,6 +119,8 @@ export const pathOf = (url: string) => new URL(url).pathname;
 export type Person = Awaited<ReturnType<typeof person>>;
 export const approve = async (by: Person, path: string) => at(by.bank, async () => visit('POST', `${path}/verify`, by.signature((await visit('POST', `${path}/options`, {})).json().challenge)));
 export const atShop = (name: string, args: object) => rpc(shop, '/mcp', { name, arguments: args });
+/** お店が、承認済みの注文をすべて発送し、引き落としまで済ませる */
+export const ship = async () => (await import('../../../shop/src/orders.ts')).shipAll(0);
 /** Claude の代わりに、銀行で番号をもらい、お店に渡して払う。番号が出なければ、銀行の返事だけを返す */
 export async function pay(by: Person, orderId: string): Promise<{ bank: any; shop?: any }> {
   const o = (await (await import('../../../shop/src/orders.ts')).getOrder(orderId))!;

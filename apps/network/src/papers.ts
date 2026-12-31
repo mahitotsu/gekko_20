@@ -5,8 +5,8 @@ import { db } from '../../bank/src/lib/db.ts';
 
 /** 決済会社の名前。銀行は、この署名だけを受け付ける */
 export const NETWORK = 'tsukikage';
-/** 文書の種類。charge は請求、void は使われていない番号の取り消し、refund は返金。別の種類の署名を使い回せないように分ける */
-export type Paper = 'charge' | 'void' | 'refund';
+/** 文書の種類。charge は請求（銀行が承認し、額を押さえる）、void は使われていない番号の取り消し、capture は発送のときの確定、release は確定の前の承認の取り消し、refund は返金。別の種類の署名を使い回せないように分ける */
+export type Paper = 'charge' | 'void' | 'capture' | 'release' | 'refund';
 /** 銀行どうしの文書。決済会社は通らない。account は口座の名義の照会、credit は振込の入金の依頼 */
 export type BankPaper = 'account' | 'credit';
 /** 返事。断る理由は、お店には渡さない。残りや上限を推測されないため */

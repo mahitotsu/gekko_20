@@ -5,6 +5,7 @@ import { isDay } from '@gekko/core';
 import { z } from 'zod';
 import { accountOf } from '../lib/bank.ts';
 import { detailOf, notReportable, shopOf, transactionsOf, type Detail, type ReportKind } from '../lib/lookup.ts';
+import { HELD_TEXT, heldOf } from '../lib/payments.ts';
 import { ReportError, cancelReport, getReport, isOpen, prepareReport, reportNumbered, reportOn, reportsOf, submitReport, withdrawReport, type Report } from '../lib/reports.ts';
 import { settleOutgoing } from '../lib/transfers.ts';
 import { screens } from './screens.ts';
@@ -92,9 +93,11 @@ export function registerReports(server: McpServer, userId: string, noAccount: st
     const plain = (s: string) => s.normalize('NFKC').replace(/\s/g, '').toLowerCase();
     const all = await transactionsOf(a);
     const found = all.filter((l) => (!day || l.at.startsWith(day)) && (!amount || Math.abs(l.amount) === amount) && (!name || plain(l.description).includes(plain(name))));
-    if (!found.length) return say('当てはまる取引はない。利用者には見えていない。日付か金額の片方だけでも探せる。最近の取引は read_transactions で調べられる。');
+    const waiting = (await heldOf(userId)).filter((u) => (!day || u.at.startsWith(day)) && (!amount || -u.amount === amount) && (!name || plain(u.description).includes(plain(name))));
+    const held = waiting.length ? `\n\n未確定の AI 用カードの支払いが ${waiting.length} 件ある。${HELD_TEXT}。申し出は、引き落とした後に受け付ける。その前なら、お店で注文を取り消せる。\n${waiting.map((u) => `${u.at.replace('T', ' ')} ${u.description} ${yen(-u.amount)}、注文番号 ${u.orderId}`).join('\n')}` : '';
+    if (!found.length) return say(`${held ? '引き落としが済んだものに、' : ''}当てはまる取引はない。利用者には見えていない。日付か金額の片方だけでも探せる。最近の取引は read_transactions で調べられる。${held}`);
     const texts = await Promise.all(found.slice(0, MAX_FOUND).map(async (l) => detailText(userId, await detailOf(l, all))));
-    return say([`当てはまる取引は ${found.length} 件${found.length > MAX_FOUND ? `。新しい ${MAX_FOUND} 件だけを返す` : ''}。利用者には見えていない。`, ...texts].join('\n\n'));
+    return say([`当てはまる取引は ${found.length} 件${found.length > MAX_FOUND ? `。新しい ${MAX_FOUND} 件だけを返す` : ''}。利用者には見えていない。`, ...texts].join('\n\n') + held);
   });
 
   registerAppTool(server, 'prepare_report', {

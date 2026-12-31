@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@modelcontextprotocol/ext-apps/server';
-import { CLIENT_CAPABILITIES_META_KEY, McpServer, ResourceTemplate, createMcpHandler, inputRequired, inputResponse, type McpRequestContext } from '@modelcontextprotocol/server';
+import { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
+import { CLIENT_CAPABILITIES_META_KEY, McpServer, createMcpHandler, inputRequired, inputResponse, type McpRequestContext } from '@modelcontextprotocol/server';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
 import { activityOf, isIncome, type Sum, type Totals } from '../lib/activity.ts';
@@ -19,7 +19,9 @@ import { registerCases } from './cases.ts';
 import { registerReports } from './reports.ts';
 import { brand } from '../lib/brand.ts';
 import { iconUrl } from '../lib/look.ts';
-import { screenOf, screens } from './screens.ts';
+import { HELD_TEXT, heldOf } from '../lib/payments.ts';
+import { registerScreens } from '../lib/screen.ts';
+import { screens } from './screens.ts';
 
 const issuer = env('ISSUER').replace(/\/$/, '');
 const resource = env('RESOURCE');
@@ -51,9 +53,6 @@ function monthsOf(a: Account, today: string): string[] {
   return out;
 }
 
-/** 画面の置き場所。会話が変わっても同じにするための、claude.ai の決まった形。コネクタの URL と 1 文字でも違うと、画面が出なくなる */
-const viewDomain = `${createHash('sha256').update(resource).digest('hex').slice(0, 32)}.claudemcpcontent.com`;
-
 function build(ctx: McpRequestContext): McpServer {
   const userId = ctx.authInfo!.extra!.sub as string;
   const server = new McpServer({ name: brand().short, title: `${brand().name}（ダミー）`, version: '0.1.0', icons: [{ src: iconUrl(), mimeType: 'image/png', sizes: ['128x128'] }] }, {
@@ -61,13 +60,7 @@ function build(ctx: McpRequestContext): McpServer {
     capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
   });
 
-  const page = (uri: string, text: string) => ({ contents: [{ uri, mimeType: RESOURCE_MIME_TYPE, text, _meta: { ui: { prefersBorder: true, domain: viewDomain } } }] });
-  for (const { title, uri, html } of Object.values(screens())) registerAppResource(server, title, uri, { mimeType: RESOURCE_MIME_TYPE }, async () => page(uri, html));
-  server.registerResource('前の版の画面', new ResourceTemplate('ui://gekko/{file}', { list: undefined }), { mimeType: RESOURCE_MIME_TYPE }, async (uri) => {
-    const s = screenOf(uri.href);
-    if (!s) throw new Error('その画面はありません');
-    return page(uri.href, s.html);
-  });
+  registerScreens(server, brand().id, Object.values(screens()), 'ui://gekko/{file}', resource);
 
   registerAppTool(server, 'get_balance', {
     title: '残高',
@@ -116,6 +109,7 @@ function build(ctx: McpRequestContext): McpServer {
     if (wanted && !months.includes(wanted)) return `${wanted} の明細はありません。${months[0]} から ${months.at(-1)} までを指定してください。`;
     const [newest] = wanted ? [] : await linesOf(a.accountId, `${months[0]}-01`, lastDayOf(months.at(-1)!), 1);
     const month = wanted ?? monthOf(newest?.at ?? todayJst());
+    const held = direction === 'in' ? [] : (await heldOf(userId)).filter((u) => u.at.startsWith(month));
     const { lines: all, cardLines, totals, spent, earned } = await activityOf(a, `${month}-01`, lastDayOf(month), await openCardsOf(userId));
     const wantedOnly = (l: { amount: number }) => direction === 'all' || (direction === 'in' ? l.amount > 0 : l.amount < 0);
     const lines = all.filter(wantedOnly).map(({ journalId: _, ...l }) => l), bought = cardLines.filter(wantedOnly);
@@ -125,7 +119,8 @@ function build(ctx: McpRequestContext): McpServer {
       data: { last4: a.number.slice(-4), month, months: recent.includes(month) ? recent : [month, ...recent], direction, ...totals, categories: direction === 'in' ? earned : spent, lines },
       summary: `普通預金（末尾 ${a.number.slice(-4)}）の ${month} の明細 ${lines.length} 件。${totalsText(totals)}`, spent, earned,
       rows: ['日付、内容、分類、金額、残高の順。', ...lines.map((l) => `${l.at.slice(0, 10)} ${l.description} ${l.category} ${l.amount} ${l.balance}`),
-        ...(bought.length ? [`AI 用カードでの買い物と返金 ${bought.length} 件。普通預金の明細には載らない。日付、内容、分類、金額の順。`, ...bought.map((l) => `${l.at.slice(0, 10)} ${l.description} ${l.category} ${l.amount}`)] : [])],
+        ...(bought.length ? [`AI 用カードでの買い物と返金 ${bought.length} 件。普通預金の明細には載らない。日付、内容、分類、金額の順。`, ...bought.map((l) => `${l.at.slice(0, 10)} ${l.description} ${l.category} ${l.amount}`)] : []),
+        ...(held.length ? [`AI 用カードの、未確定の支払い ${held.length} 件。${HELD_TEXT}、出金の合計には入れていない。`, ...held.map((u) => `${u.at.slice(0, 10)} ${u.description} ${u.category} ${u.amount}`)] : [])],
     };
   };
 

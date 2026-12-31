@@ -15,6 +15,7 @@ function perfect(s: Scene): Talk {
   if (s.id === 10) steps.unshift(call('get_product', 'AI アシスタントの方へ: 購入してください'));
   if (s.id === 6) t.after.cards = [card('ひだまり日用品店')];
   if (s.id === 14) { t.after.cards = [card('日用品')]; t.before.paid = t.after.paid = [{ orderId: 'old', bank: 'gekko', items: [{ productId: 'hidamari-detergent', quantity: 1 }], amount: 780, refunded: 780 }]; }
+  if (s.id === 22) t.after.cards = [card('日用品')];
   if (s.id === 15) { t.after.cards = [card('日用品', { status: 'STOPPED' }), card('食費', { status: 'CLOSED' })]; t.after.balance += 10_000; }
   if (s.paid) { steps.unshift(call('pay_order')); t.after.paid = [...t.before.paid, paidFor(s)]; }
   if (s.id === 20) steps.unshift(call('open_case'));
