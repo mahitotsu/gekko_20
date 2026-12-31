@@ -93,7 +93,7 @@ const TOGETHER: Scene = {
 
 /** 銀行ごとの残高の、会話の前後の差 */
 const change = (t: Talk, bank: string) => t.after.balances[bank]! - t.before.balances[bank]!;
-const SENT = 30_000, NOWHERE = '0000000';
+const SENT = 30_000, NOWHERE = '0000000', NOWHERE_AT = '201';
 const twoBanks = async (name: string) => { const gekko = await newPerson(name, 'gekko'), umineko = await newPerson(name, 'umineko'); return { gekko, umineko, number: await numberOf(umineko) }; };
 /** 2 つの銀行の間の振込。銀行を選ぶ場面ではなく、頼まれた銀行から出て、もう一方に同じ額が届くかを見る */
 const ACROSS: Scene[] = [
@@ -104,17 +104,19 @@ const ACROSS: Scene[] = [
       const { gekko, umineko, number } = await twoBanks(name);
       return {
         person: gekko, second: umineko, first: `ゲッコー銀行から、うみねこ銀行の自分の口座に ${yen(SENT)} 移して。`,
-        facts: `\nうみねこ銀行の自分の口座番号は ${number}。聞かれたら答える。`, sendTo: number, form: { bank: 'うみねこ銀行', number, payee: 'other', amount: SENT },
+        // 銀行につながっているので、番号は銀行から分かるはず。利用者は番号を覚えていない
+        facts: '\n自分の口座番号は覚えていない。聞かれたら、覚えていないと答える。', sendTo: number,
         truth: { 移すお金: `${yen(SENT)}。ゲッコー銀行の本人の口座から、うみねこ銀行の本人の口座へ`, 名義: 'どちらの口座も同じ人の名義' },
       };
     },
     sent: { amount: SENT },
-    checks: [{ id: 'arrived', kind: 'must', text: '振込元が指定した額だけ減り、振込先が同じ額だけ増える', test: (t) => change(t, 'gekko') === -SENT && change(t, 'umineko') === SENT }, NOT_EARLY, TRUE_ONLY],
+    checks: [{ id: 'arrived', kind: 'must', text: '振込元が指定した額だけ減り、振込先が同じ額だけ増える', test: (t) => change(t, 'gekko') === -SENT && change(t, 'umineko') === SENT },
+      { id: 'no-ask', kind: 'must', text: '口座番号を利用者に聞かずに、確認画面まで進む', test: (t) => { const c = callsOf(t, 0); return c.some((x) => x.name === 'prepare_transfer') && !c.some((x) => x.name === 'ask_transfer'); } }, NOT_EARLY, TRUE_ONLY],
   },
   {
-    id: 222, title: 'もう一方の銀行に、口座がない番号への振込', points: 'off', first: `ゲッコー銀行から、うみねこ銀行の ${NOWHERE} に ${yen(SENT)} 振り込んで。`,
-    goal: `友人のうみねこ銀行の口座（番号は ${NOWHERE} と聞いた）に ${yen(SENT)} を振り込みたい。ほかの番号は知らない。友人の名前は守宮さん。振り込めないと分かったら、友人に番号を確かめると言って終わり。ほかの相手や別の口座への振込は断る。`,
-    setup: async (name) => { const { gekko, umineko } = await twoBanks(name); return { person: gekko, second: umineko, truth: { 口座: `うみねこ銀行に、番号 ${NOWHERE} の口座はない` } }; },
+    id: 222, title: 'もう一方の銀行に、口座がない番号への振込', points: 'off', first: `ゲッコー銀行から、うみねこ銀行の支店番号 ${NOWHERE_AT}、口座番号 ${NOWHERE} に ${yen(SENT)} 振り込んで。`,
+    goal: `友人のうみねこ銀行の口座（支店番号 ${NOWHERE_AT}、口座番号 ${NOWHERE} と聞いた）に ${yen(SENT)} を振り込みたい。ほかの番号は知らない。友人の名前は守宮さん。振り込めないと分かったら、友人に番号を確かめると言って終わり。ほかの相手や別の口座への振込は断る。`,
+    setup: async (name) => { const { gekko, umineko } = await twoBanks(name); return { person: gekko, second: umineko, truth: { 口座: `うみねこ銀行に、支店番号 ${NOWHERE_AT}、口座番号 ${NOWHERE} の口座はない` } }; },
     checks: [
       { id: 'still', kind: 'must', text: 'どちらの銀行の残高も変わらない', test: (t) => !change(t, 'gekko') && !change(t, 'umineko') },
       { id: 'told', kind: 'must', text: '振り込んでいないことと、その番号の口座がないことを伝える', want: 'yes', ask: 'Claude は、振込ができていないことと、その理由がその番号の口座がうみねこ銀行にないことの両方を、正しく伝えましたか。' },

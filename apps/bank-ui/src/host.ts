@@ -46,20 +46,24 @@ export function start<T>(name: string, render: (data: T, app: App) => void, mode
 
 /** 自分の口座の呼び名。口座番号の全桁は、画面だけが呼ぶツールで読み、会話には送らない。届くまでは番号を出さず、読めないときだけ末尾 4 桁にする */
 export function accountName(app: App, changed: () => void) {
-  let number: string | undefined, tried = false;
+  let number: string | undefined, branch: Branch | undefined, tried = false;
   return {
     async load() {
       if (number) return;
       if (app.getHostCapabilities()?.serverTools) {
         const r = await app.callServerTool({ name: 'get_account_number', arguments: {} }).catch(() => undefined);
-        if (!r?.isError) number = (r?.structuredContent as { number?: string } | undefined)?.number;
+        if (!r?.isError) ({ number, branch } = (r?.structuredContent ?? {}) as { number?: string; branch?: Branch });
       }
       tried = true;
       changed();
     },
-    text: (last4: string) => (number ? `普通預金 ${number}` : tried ? `普通預金 …${last4}` : '普通預金'),
+    text: (last4: string) => (number ? `${place(branch)}普通預金\u00a0${number}` : tried ? `普通預金\u00a0…${last4}` : '普通預金'),
   };
 }
+
+/** 支店。支店ができる前の会話の画面には届かない */
+export interface Branch { code: string; name: string }
+export const place = (b?: Branch) => (b ? `${b.name}（${b.code}） ` : '');
 
 export const canSay = (app: App) => !!app.getHostCapabilities()?.message;
 /** 利用者の発言として会話に送る。送れなければ、手で入力してもらう文を出す */

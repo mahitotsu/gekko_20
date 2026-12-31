@@ -32,11 +32,12 @@ const pair = async (from: BankId = 'gekko') => {
   return { a, b, number: await numberOf(b), before: [await a.balance(), await b.balance()] as [number, number] };
 };
 const numberOf = (p: Person) => at(p.bank, async () => (await accountOf(p.userId))!.number);
-const ready = (a: Person, b: Person, number: string, amount: number) => at(a.bank, async () => (await prepareTransfer(a.userId, { bank: NAME[b.bank], number }, amount)).transfer);
+const branchAt = (p: Person) => at(p.bank, async () => (await accountOf(p.userId))!.branch);
+const ready = async (a: Person, b: Person, number: string, amount: number) => { const branch = await branchAt(b); return at(a.bank, async () => (await prepareTransfer(a.userId, { bank: NAME[b.bank], branch, number }, amount)).transfer); };
 const run = (a: Person, t: Awaited<ReturnType<typeof ready>>) => at(a.bank, () => executeTransfer(t));
 const state = (a: Person, id: string) => at(a.bank, async () => (await getTransfer(id))!.status);
 const moved = async (a: Person, b: Person, before: [number, number]) => [await a.balance() - before[0], await b.balance() - before[1]];
-const patch = (p: Person, pk: string, sk: string, expression: string, names: Record<string, string>, values: Record<string, unknown>) => at(p.bank, () => db.send(new UpdateCommand({ TableName: env('BANK_TABLE'), Key: { pk, sk }, UpdateExpression: expression, ExpressionAttributeNames: names, ExpressionAttributeValues: values })));
+const patch = (p: Person, pk: string, sk: string, expression: string, names: Record<string, string>, values?: Record<string, unknown>) => at(p.bank, () => db.send(new UpdateCommand({ TableName: env('BANK_TABLE'), Key: { pk, sk }, UpdateExpression: expression, ExpressionAttributeNames: names, ExpressionAttributeValues: values })));
 /** 前に頼んでから 10 秒たったことにして、頼み直す */
 const again = async (a: Person, id: string) => { await patch(a, `TRANSFER#${id}`, 'META', 'SET #t = :z', { '#t': 'triedAt' }, { ':z': 1 }); await at(a.bank, () => sendOut(id)); return state(a, id); };
 const today = (p: Person) => at(p.bank, () => linesOf(p.accountId, todayJst(), todayJst()));
@@ -45,7 +46,7 @@ describe('届く', () => {
   it('どちらの向きでも、名義を相手の銀行に確かめ、両方の残高と明細が合う', async () => {
     for (const from of ['gekko', 'umineko'] as const) {
       const { a, b, number, before } = await pair(from);
-      const p = await a.call('prepare_transfer', { bank: NAME[b.bank], accountNumber: number, amount: 3000 }), { id } = p.structuredContent;
+      const p = await a.call('prepare_transfer', { bank: NAME[b.bank], branchCode: await branchAt(b), accountNumber: number, amount: 3000 }), { id } = p.structuredContent;
       expect(p.structuredContent).toMatchObject({ name: b.userId.slice(2), bank: NAME[b.bank], first: true });
       expect(await moved(a, b, before)).toEqual([0, 0]);
       expect((await approve(a, `/approve/${id}`)).status).toBe(200);
@@ -145,8 +146,10 @@ describe('途中で切れる', () => {
     expect(link.seen).toEqual([]);
   });
   it('名義を確かめられないときと、口座がないときは、用意しない', async () => {
-    const { a, b, number, before } = await pair(), to = (accountNumber: string) => a.call('prepare_transfer', { bank: NAME[b.bank], accountNumber, amount: 1 });
+    const { a, b, number, before } = await pair(), branchCode = await branchAt(b), to = (accountNumber: string) => a.call('prepare_transfer', { bank: NAME[b.bank], branchCode, accountNumber, amount: 1 });
     expect(said(await to('0000000'))).toContain('うみねこ銀行にありません');
+    const wrong = ['201', '202', '203'].find((x) => x !== branchCode);
+    expect(said(await a.call('prepare_transfer', { bank: NAME[b.bank], branchCode: wrong, accountNumber: number, amount: 1 }))).toContain('うみねこ銀行にありません');
     for (const what of ['fail', 'drop-after'] as const) { link.fault = () => what; expect(said(await to(number))).toContain('確かめられませんでした'); }
     expect(await moved(a, b, before)).toEqual([0, 0]);
   });
@@ -168,6 +171,21 @@ describe('信じる相手', () => {
     ].map(async (x) => post(await x)))).toEqual(Array(10).fill(401));
     expect(await Promise.all([sign({ amount: 0 }), sign({ amount: 1.5 }), sign({ number: '1' }), sign({ name: 1 })].map(async (x) => post(await x)))).toEqual([400, 400, 400, 400]);
     expect(await moved(a, b, before)).toEqual([0, 0]);
+  });
+  it('支店番号のない依頼は、1 つ目の支店の口座に届く。支店が違えば、番号が合っていても入金せず、全額を戻す', async () => {
+    const { a, b, number, before } = await pair(), name = b.userId.slice(2), ring = keyring(() => process.env.BANK_TABLE!, ['gekko']);
+    const origin = JSON.parse(process.env.BANK_PEERS!).umineko.origin as string;
+    await ring.publicKeys();
+    const ask = async (paper: BankPaper, ref: string, over: object = {}) => (await at('umineko', async () => merchantRequest(`/interbank/${paper}`, await ring.sign('gekko', origin, paper, ref, { from: 'gekko', to: 'umineko', ...over })))).body;
+    const t = await ready(a, b, number, 700), other = ['202', '203'].find((x) => x !== t.branch)!;
+    // 送り手が用意した後に、受け手の口座が別の支店へ移ったことにする
+    await patch(b, `USER#${b.userId}`, 'ACCOUNT', 'SET #b = :b', { '#b': 'branch' }, { ':b': other });
+    expect([await run(a, t), ...await moved(a, b, before)]).toEqual(['RETURNED', 0, 0]);
+    expect(await ask('account', number)).toEqual({ found: false });
+    await patch(b, `USER#${b.userId}`, 'ACCOUNT', 'REMOVE #b', { '#b': 'branch' }, undefined);
+    expect(await ask('account', number)).toEqual({ found: true, name });
+    expect(await ask('account', number, { branch: '201' })).toEqual({ found: true, name });
+    expect(await ask('credit', 'z'.repeat(32), { number: '0000000', name, amount: 1, fromName: 'x' })).toEqual({ approved: false });
   });
   it('間に中継役を挟み、宛先と署名の名前を設定で替えても、同じ文書の形のまま届く', async () => {
     const { a, b, number, before } = await pair(), direct = { gekko: process.env.ISSUER!, umineko: JSON.parse(process.env.BANK_PEERS!).umineko.origin as string };

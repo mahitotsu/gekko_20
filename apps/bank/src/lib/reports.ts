@@ -7,6 +7,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { LedgerError, addDays, customer, nowJst, todayJst, type Category } from '@gekko/core';
 import { StateChangedError, accountOf, post, type TransactItems } from './bank.ts';
+import { branchName } from './branches.ts';
 import { db, env } from './db.ts';
 import { detailOf, notReportable, shopOf, transactionsOf, type ReportKind } from './lookup.ts';
 import { chargeKey } from './payments.ts';
@@ -27,7 +28,7 @@ export interface Report {
   id: string; userId: string; accountId: string; kind: ReportKind; heard: Heard;
   /** 対象の取引の写し。amount は、出ていった額 */
   tx: { id: string; journalId: string; at: string; name: string; amount: number;
-    /** 振込の相手 */ to?: { bank: string; last4: string; own: boolean; /** 本当にお金が届いた、ほかの銀行 */ peer?: boolean };
+    /** 振込の相手 */ to?: { bank: string; /** 支店名。支店ができる前の申し出にはない */ branch?: string; last4: string; own: boolean; /** 本当にお金が届いた、ほかの銀行 */ peer?: boolean };
     /** AI 用カードの支払い */ card?: { name: string; shop: string; orderId: string } };
   status: ReportStatus; createdAt: string;
   /** 申し出たときに決まる */
@@ -91,7 +92,7 @@ export async function prepareReport(userId: string, transactionId: string, kind:
     id: randomBytes(24).toString('base64url'), userId, accountId: a.accountId, kind, heard,
     tx: {
       id: line.id, journalId: line.journalId, at: line.at, name: d.transfer?.name ?? line.description, amount: -line.amount,
-      ...(d.transfer && { to: { bank: d.transfer.bank, last4: d.transfer.number.slice(-4), own: d.transfer.bank === ownBank(), ...(d.transfer.peer && { peer: true }) } }),
+      ...(d.transfer && { to: { bank: d.transfer.bank, branch: branchName(d.transfer.bank, d.transfer.branch), last4: d.transfer.number.slice(-4), own: d.transfer.bank === ownBank(), ...(d.transfer.peer && { peer: true }) } }),
       ...(d.charge && { card: { name: d.card?.name ?? shopOf(d.charge), shop: d.charge.shop, orderId: d.charge.orderId } }),
     },
     status: 'DRAFT', createdAt: nowJst(), history: [],

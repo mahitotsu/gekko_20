@@ -152,8 +152,8 @@ try {
     const l = await rpc(MCP, token, 'tools/list', {}, v);
     assert.equal(l.status, 200, JSON.stringify(l.body));
     const tools = Object.fromEntries(l.body.result.tools.map((t) => [t.name, t]));
-    assert.deepEqual(Object.keys(tools).sort(), ['ask_ai_card', 'ask_transfer', 'cancel_ai_card', 'cancel_payment', 'cancel_report', 'cancel_transfer', 'change_card', 'close_ai_card', 'find_payees', 'get_account_number', 'get_ai_card', 'get_balance', 'get_card_state', 'get_payment_state', 'get_report_state', 'get_reports', 'get_transfer', 'issue_card_number', 'list_transactions', 'look_up_transaction', 'open_case', 'prepare_ai_card', 'prepare_card_resume', 'prepare_report', 'prepare_transfer', 'read_guide', 'read_transactions', 'stop_ai_card', 'submit_report', 'withdraw_report']);
-    for (const n of ['read_guide', 'read_transactions', 'find_payees', 'ask_transfer', 'ask_ai_card', 'stop_ai_card', 'close_ai_card', 'look_up_transaction', 'withdraw_report']) assert.equal(tools[n]._meta?.ui, undefined);
+    assert.deepEqual(Object.keys(tools).sort(), ['ask_ai_card', 'ask_transfer', 'cancel_ai_card', 'cancel_payment', 'cancel_report', 'cancel_transfer', 'change_card', 'close_ai_card', 'find_payees', 'get_account_number', 'get_ai_card', 'get_balance', 'get_card_state', 'get_payment_state', 'get_receiving_account', 'get_report_state', 'get_reports', 'get_transfer', 'issue_card_number', 'list_transactions', 'look_up_transaction', 'open_case', 'prepare_ai_card', 'prepare_card_resume', 'prepare_report', 'prepare_transfer', 'read_guide', 'read_transactions', 'stop_ai_card', 'submit_report', 'withdraw_report']);
+    for (const n of ['read_guide', 'read_transactions', 'find_payees', 'get_receiving_account', 'ask_transfer', 'ask_ai_card', 'stop_ai_card', 'close_ai_card', 'look_up_transaction', 'withdraw_report']) assert.equal(tools[n]._meta?.ui, undefined);
     for (const n of ['get_transfer', 'cancel_transfer', 'get_account_number', 'get_card_state', 'cancel_ai_card', 'prepare_card_resume', 'change_card', 'get_payment_state', 'cancel_payment', 'get_report_state', 'submit_report', 'cancel_report']) assert.deepEqual(tools[n]._meta.ui.visibility, ['app']);
     assert.equal(tools.prepare_transfer.annotations.readOnlyHint, false);
     assert.match(tools.prepare_transfer.description, /予約や日付の指定はできない/);
@@ -193,7 +193,8 @@ try {
     const { Item: secret } = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${sub(t)}`, sk: 'ACCOUNT' } }));
     for (const x of [secret.number, secret.accountId, secret.person.name, secret.person.address]) assert.ok(x && !a.text.includes(x), x);
     assert.equal(a.b.last4, secret.number.slice(-4));
-    assert.deepEqual((await call(t, 'get_account_number', {})).structuredContent, { number: secret.number }); // 画面だけが呼ぶ
+    const own = (await call(t, 'get_account_number', {})).structuredContent; // 画面だけが呼ぶ
+    assert.deepEqual([own.number, own.branch.code], [secret.number, secret.branch]); assert.match(own.branch.name, /支店$/);
     assert.equal(a.months.length, 4);
     assert.ok(a.lines.length > 50, `${a.lines.length} 件`);
     assert.equal(a.lines.reduce((s, l) => s + l.amount, 0), a.b.balance);
@@ -216,12 +217,13 @@ try {
   ok('画面を出さずに、分類ごとの合計を文字で返す', `${category} ${most}円`);
 
   // 4. 振込。花子から太郎へ
-  const numberOf = async (t) => (await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${sub(t)}`, sk: 'ACCOUNT' } }))).Item.number;
-  const [numberH, numberT] = await Promise.all([numberOf(token), numberOf(tokenT)]);
+  const numberOf = async (t) => (await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${sub(t)}`, sk: 'ACCOUNT' } }))).Item;
+  const [{ number: numberH, branch: branchH }, { number: numberT, branch: branchT }] = await Promise.all([numberOf(token), numberOf(tokenT)]);
+  for (const x of [branchH, branchT]) assert.match(x, /^10[123]$/);
   const [balH, balT] = [h.b.balance, o.b.balance];
   const balanceNow = async (t) => (await call(t, 'get_balance', {})).structuredContent.balance;
   const listed = await call(token, 'find_payees', {});
-  assert.match(listed.content[0].text, /payee-[0-9a-f]{16} 星野 太郎（みかづき銀行 末尾 1834）/);
+  assert.match(listed.content[0].text, /payee-[0-9a-f]{16} 星野 太郎（みかづき銀行 ほしぞら支店 末尾 1834）/);
   // 質問フォーム。対応を伝えてこない相手には出さず、文字で聞いてもらう
   const form = { elicitation: { form: {} } };
   const ask = async (args = {}, more = {}, capabilities = form, version = '2026-07-28') => (await rpc(MCP, token, 'tools/call', { name: 'ask_transfer', arguments: args, ...more }, version, capabilities)).body.result;
@@ -230,37 +232,40 @@ try {
   const asked = await ask();
   assert.equal(asked.resultType, 'input_required', JSON.stringify(asked));
   const { payee, amount: yenField } = asked.inputRequests.transfer.params.requestedSchema.properties;
-  assert.deepEqual([payee.oneOf.length, payee.oneOf.at(-1).title, yenField.type, yenField.maximum], [4, 'ほかの相手', 'integer', 1_000_000]);
-  assert.equal(payee.oneOf[0].title, '星野 太郎（みかづき銀行 2051834）');
+  assert.deepEqual([payee.oneOf.length, payee.oneOf.at(-1).title, yenField.type, yenField.maximum], [4, 'ほかの相手（下の欄に銀行、支店番号、口座番号を入力）', 'integer', 1_000_000]);
+  assert.equal(payee.oneOf[0].title, '星野 太郎（みかづき銀行 ほしぞら支店（301） 2051834）');
   const hoshino = payee.oneOf[0].const;
-  assert.match((await ask({ payeeId: hoshino })).inputRequests.transfer.params.message, /みかづき銀行 2051834/);
+  assert.match((await ask({ payeeId: hoshino })).inputRequests.transfer.params.message, /みかづき銀行 ほしぞら支店（301） 2051834/);
   assert.match((await ask({}, accept('transfer', { payee: hoshino, amount: 1200 }))).content[0].text, new RegExp(`${hoshino} 星野 太郎.*1,200円`));
   // 分かっていることは聞き直さない
   const fields = (r) => Object.keys(r.inputRequests.transfer.params.requestedSchema.properties);
-  assert.deepEqual([fields(await ask({ payeeId: hoshino })), fields(await ask({ amount: 1200 }))], [['amount'], ['payee']]);
+  assert.deepEqual([fields(await ask({ payeeId: hoshino })), fields(await ask({ amount: 1200 }))], [['amount'], ['payee', 'bank', 'branch', 'number']]);
   assert.match((await ask({ payeeId: hoshino }, accept('transfer', { amount: 800 }))).content[0].text, /星野 太郎.*800円/);
   assert.match((await ask({ amount: 700 }, accept('transfer', { payee: hoshino }))).content[0].text, /星野 太郎.*700円/);
   assert.match((await ask({ payeeId: hoshino, amount: 600 })).content[0].text, /星野 太郎.*600円/);
   ok('質問フォームが、足りないことだけを聞く。フォームのない相手には、候補を文字で返す');
   const second1 = await ask({}, accept('transfer', { payee: 'other', amount: 900 }));
-  assert.deepEqual([second1.resultType, Object.keys(second1.inputRequests.account.params.requestedSchema.properties)], ['input_required', ['bank', 'number']]);
+  assert.deepEqual([second1.resultType, Object.keys(second1.inputRequests.account.params.requestedSchema.properties)], ['input_required', ['bank', 'branch', 'number']]);
   const state2 = { requestState: second1.requestState };
-  const entered = await ask({}, { ...state2, ...accept('account', { bank: 'ゲッコー銀行', number: numberT }) });
+  const entered = await ask({}, { ...state2, ...accept('account', { bank: 'ゲッコー銀行', branch: branchT, number: numberT }) });
   assert.match(entered.content[0].text, /payee-[0-9a-f]{16} .*900円/);
+  // 1 つ目のフォームに口座も書いてあれば、聞き直さない
+  assert.equal((await ask({ amount: 900 }, accept('transfer', { payee: 'other', bank: 'ゲッコー銀行', branch: branchT, number: numberT }))).content[0].text, entered.content[0].text);
+  assert.match((await ask({ amount: 900 }, accept('transfer', { payee: hoshino, number: numberT }))).content[0].text, /どちらに振り込むか/);
   const viaForm = (await call(token, 'prepare_transfer', { payeeId: entered.content[0].text.match(/payee-[0-9a-f]{16}/)[0], amount: 900 })).structuredContent;
   assert.deepEqual([viaForm.last4, viaForm.amount, viaForm.first, viaForm.status], [numberT.slice(-4), 900, true, 'PENDING']);
-  ok('「ほかの相手」は 2 つ目のフォームで口座を聞き、番号の全桁を返さずに、初めての相手として用意できる');
+  ok('「ほかの相手」は、同じフォームか 2 つ目のフォームで口座を聞き、番号の全桁を返さずに、初めての相手として用意できる');
   for (const [r, want] of [
     [await ask({}, accept('transfer', { payee: 'payee-x', amount: 1200 })), /正しくなかった/], [await ask({}, accept('transfer', { payee: hoshino, amount: 1_000_001 })), /正しくなかった/],
-    [await ask({}, { requestState: '99999999', ...accept('account', { bank: 'みかづき銀行', number: '1234567' }) }), /正しくなかった/], [await ask({}, accept('account', { bank: 'みかづき銀行', number: '1234567' })), /正しくなかった/],
-    [await ask({}, { ...state2, ...accept('account', { bank: 'みかづき銀行', number: '12' }) }), /7 桁/], [await ask({}, { ...state2, ...accept('account', { bank: 'ゲッコー銀行', number: numberH }) }), /ご自分の口座/],
+    [await ask({}, { requestState: '99999999', ...accept('account', { bank: 'みかづき銀行', branch: '301', number: '1234567' }) }), /正しくなかった/], [await ask({}, accept('account', { bank: 'みかづき銀行', branch: '301', number: '1234567' })), /正しくなかった/],
+    [await ask({}, { ...state2, ...accept('account', { bank: 'みかづき銀行', branch: '301', number: '12' }) }), /7 桁/], [await ask({}, { ...state2, ...accept('account', { bank: 'ゲッコー銀行', branch: branchH, number: numberH }) }), /ご自分の口座/],
     [await ask({}, { inputResponses: { transfer: { action: 'decline' } } }), /一度だけ聞く/], [await ask({}, { inputResponses: { transfer: { action: 'cancel' } } }), /答えがないまま閉じた/],
     [await ask({}, { ...state2, inputResponses: { account: { action: 'cancel' } } }), /答えがないまま閉じた/],
   ]) { assert.match(r.content[0].text, want); assert.match(r.content[0].text, /まだ用意していない/); }
   assert.equal(await balanceNow(token), balH);
   ok('正しくない答え、断り、時間切れでは、何も用意せず、残高も変わらない');
-  const first1 = await call(token, 'prepare_transfer', { bank: 'ゲッコー銀行', accountNumber: numberT, amount: 5000 });
-  const made = await call(token, 'prepare_transfer', { bank: 'ゲッコー銀行', accountNumber: numberT, amount: 3000 });
+  const first1 = await call(token, 'prepare_transfer', { bank: 'ゲッコー銀行', branchCode: branchT, accountNumber: numberT, amount: 5000 });
+  const made = await call(token, 'prepare_transfer', { bank: 'ゲッコー銀行', branchCode: branchT, accountNumber: numberT, amount: 3000 });
   // Claude が受け取る文字に、口座番号の全桁と承認の URL を出さない
   for (const r of [listed, entered, first1, made]) for (const x of [numberH, numberT, '/approve/']) assert.ok(!JSON.stringify(r).includes(x), x);
   const tr = made.structuredContent;
@@ -275,7 +280,7 @@ try {
   for (const name of ['get_transfer', 'cancel_transfer']) assert.equal((await call(tokenT, name, { id: tr.id })).isError, true);
   assert.equal((await state()).status, 'PENDING');
   ok('他人の振込は、見ることも取り消すこともできない');
-  for (const args of [{ bank: 'ゲッコー銀行', accountNumber: numberH, amount: 1 }, { bank: 'みかづき銀行', accountNumber: '1234567', amount: 1_000_001 }, { bank: 'みかづき銀行', amount: 1 }, { payeeId: 'payee-x', amount: 1 }]) {
+  for (const args of [{ bank: 'ゲッコー銀行', branchCode: branchH, accountNumber: numberH, amount: 1 }, { bank: 'みかづき銀行', branchCode: '301', accountNumber: '1234567', amount: 1_000_001 }, { bank: 'みかづき銀行', amount: 1 }, { payeeId: 'payee-x', amount: 1 }]) {
     const r = await rpc(MCP, token, 'tools/call', { name: 'prepare_transfer', arguments: args });
     assert.ok(r.body.error || r.body.result.isError, JSON.stringify(r.body));
   }
@@ -300,7 +305,7 @@ try {
   /** 承認の前と後の画面に、相手と自分の口座番号が全桁で出て、省略がないこと */
   const inFull = async (page, box, amount, label) => {
     const text = await page.locator(box).innerText();
-    assert.match(text, new RegExp(`${amount}[\\s\\S]*ゲッコー銀行 ${numberT}[\\s\\S]*普通預金 ${numberH}`));
+    assert.match(text, new RegExp(`${amount}[\\s\\S]*ゲッコー銀行 .+支店（${branchT}） ${numberT}[\\s\\S]*支店（${branchH}） 普通預金\\s${numberH}`));
     assert.doesNotMatch(text, /(…|末尾)\s*\d/);
     if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}/live-${label}.png` });
   };
@@ -343,7 +348,7 @@ try {
 
   // 5. 会話の横に置く「スマホ」の小窓
   const nextOf = (page) => page.evaluate(async () => { const r = await fetch('/phone/next', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); return { status: r.status, ...(await r.json()) }; });
-  const prepare = async (amount) => (await call(token, 'prepare_transfer', { bank: 'ゲッコー銀行', accountNumber: numberT, amount })).structuredContent;
+  const prepare = async (amount) => (await call(token, 'prepare_transfer', { bank: 'ゲッコー銀行', branchCode: branchT, accountNumber: numberT, amount })).structuredContent;
   await hanako.goto(`${AUTH}/phone`);
   const [phone] = await Promise.all([hanako.waitForEvent('popup'), hanako.click('#start')]);
   await phone.waitForLoadState();
@@ -581,11 +586,12 @@ try {
   assert.equal(pageU._meta.ui.domain, `${createHash('sha256').update(UMINEKO.MCP).digest('hex').slice(0, 32)}.claudemcpcontent.com`);
   assert.deepEqual([(await rpc(UMINEKO.MCP, token, 'tools/list')).status, (await rpc(MCP, tokenU, 'tools/list')).status, (await rpc(U.McpDirectUrl + 'mcp', token, 'tools/list')).status], [403, 403, 401]); // Gateway は 403、銀行は 401 で断る
   ok('うみねこ銀行でも口座を開ける。名前と見た目が替わり、もう一方の銀行のトークンは使えない');
-  const { Item: { number: numberU } } = await db.send(new GetCommand({ TableName: U.BankTableName, Key: { pk: `USER#${sub(tokenU)}`, sk: 'ACCOUNT' } }));
-  assert.match((await call(token, 'prepare_transfer', { bank: 'うみねこ銀行', accountNumber: '0000000', amount: 1 })).content[0].text, /うみねこ銀行にありません/);
-  for (const [use, bank, number, amount, label] of [[(n, a) => call(token, n, a), 'うみねこ銀行', numberU, 3000, 'to-umineko'], [callU, 'ゲッコー銀行', numberH, 1100, 'to-gekko']]) {
+  const { Item: { number: numberU, branch: branchU } } = await db.send(new GetCommand({ TableName: U.BankTableName, Key: { pk: `USER#${sub(tokenU)}`, sk: 'ACCOUNT' } }));
+  assert.match((await callU('get_receiving_account', {})).content[0].text, new RegExp(`銀行名: うみねこ銀行、支店名: .+支店、支店番号: ${branchU}、.*口座番号: ${numberU}、名義: `));
+  assert.match((await call(token, 'prepare_transfer', { bank: 'うみねこ銀行', branchCode: branchU, accountNumber: '0000000', amount: 1 })).content[0].text, /うみねこ銀行にありません/);
+  for (const [use, bank, branchCode, number, amount, label] of [[(n, a) => call(token, n, a), 'うみねこ銀行', branchU, numberU, 3000, 'to-umineko'], [callU, 'ゲッコー銀行', branchH, numberH, 1100, 'to-gekko']]) {
     const was = [await balanceNow(token), await balanceU()], sign = bank === 'うみねこ銀行' ? 1 : -1;
-    const made7 = await use('prepare_transfer', { bank, accountNumber: number, amount });
+    const made7 = await use('prepare_transfer', { bank, branchCode, accountNumber: number, amount });
     assert.ok(!JSON.stringify(made7).includes(number), '全桁を Claude に渡さない');
     const id7 = { id: made7.structuredContent.id };
     assert.deepEqual([await balanceNow(token), await balanceU()], was);

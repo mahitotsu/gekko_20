@@ -1,11 +1,11 @@
-import { $, bigMoney, canSay, dayLabel, money, say, start } from './host.ts';
+import { $, bigMoney, canSay, dayLabel, money, place, say, start, type Branch } from './host.ts';
 
 type Status = 'PENDING' | 'DONE' | 'CANCELLED' | 'FAILED' | 'EXPIRED' | 'SUPERSEDED' | 'SENDING' | 'RETURNED';
 interface Transfer {
   id: string; name: string; bank: string; last4: string; fromLast4: string; amount: number; fee: number;
   status: Status; doneAt?: string; balanceAfter?: number; approveUrl?: string;
   /** 相手と自分の口座番号の全桁。画面が今の状態を読んだときだけ届く。会話には送らない */
-  number?: string; fromNumber?: string;
+  number?: string; fromNumber?: string; branch?: Branch; fromBranch?: Branch;
   /** 候補にない、初めての相手か */
   first?: boolean;
   /** 「スマホ」の小窓が開いていて、通知が届くか */
@@ -23,9 +23,12 @@ let t: Transfer | undefined;
 let known = false; // サーバーで今の状態を確かめたか
 let timer: ReturnType<typeof setTimeout> | undefined;
 let checking = false;
+const RETRY = '振込の状態を確かめられません。もう一度試しています。';
+/** 会話にまだ送っていない、承認の結果 */
+let news: string | undefined;
 
 const app = start<Transfer>('gekko-transfer', (first) => {
-  t = first; known = false;
+  t = first; known = false; news = undefined;
   // 会話を開き直すと、最初の結果から描き直される。今の状態を読むまで、ボタンは出さない
   render();
   if (app.getHostCapabilities()?.serverTools) void check();
@@ -39,7 +42,7 @@ function button(id: 'main' | 'second', label: string | undefined, act?: () => vo
   b.disabled = false;
   b.onclick = act ?? null;
 }
-const who = (x: Transfer) => `${x.name} さん（${x.bank} …${x.last4}）`;
+const who = (x: Transfer) => `${x.name} さん（${x.bank} ${x.branch ? `${x.branch.name} ` : ''}…${x.last4}）`;
 
 /** 口座番号。全桁が届くまでは出さない。全桁を読めない環境と、古い振込でだけ、末尾 4 桁にする */
 const digits = (full: string | undefined, last4: string) => full ?? (known || !app.getHostCapabilities()?.serverTools ? `…${last4}` : '');
@@ -51,9 +54,10 @@ function render() {
   bigMoney($('amount'), x.amount);
   $('way').className = `way${done ? ' done' : x.status === 'PENDING' || x.status === 'SENDING' ? '' : ' stopped'}`;
   $('way').setAttribute('aria-label', done ? `普通預金から ${x.name} さんへ届きました` : x.status === 'PENDING' ? `普通預金から ${x.name} さんへ、これから送ります` : x.status === 'SENDING' ? `普通預金から ${x.name} さんへ送り、届いたかを確かめています` : x.status === 'RETURNED' ? `${x.name} さんへは届かず、口座に戻りました` : `${x.name} さんへは送っていません`);
-  $('me').textContent = `あなた ${digits(x.fromNumber, x.fromLast4)}`;
+  $('me').textContent = 'あなた';
   $('you').textContent = x.name;
-  $('bank').textContent = x.bank;
+  $('bank').textContent = `${x.bank} ${place(x.branch)}`.trim();
+  $('from').textContent = `${place(x.fromBranch)}普通預金\u00a0${digits(x.fromNumber, x.fromLast4)}`;
   $('number').textContent = digits(x.number, x.last4);
   $('k1').hidden = $('v1').hidden = !done || !x.doneAt;
   if (x.doneAt) $('v1').textContent = `${dayLabel(x.doneAt)} ${x.doneAt.slice(11, 16)}`;
@@ -66,6 +70,7 @@ function render() {
   $('name').textContent = `${x.name} さん`;
   if (known) $('note').textContent = !waiting ? NOTE[x.status] : x.phone ? 'スマホの画面に通知しました。通知を押して承認すると、この画面が変わります。'
     : '下のボタンを押すと、承認のページが新しいタブで開きます。スマホの画面を登録して開いておくと、通知から承認できます。';
+  if (waiting && canSay(app)) $('note').textContent += '承認すると、そのことをこの画面が会話に送ります。';
   $('phone').hidden = !waiting || !!x.phone;
   $('phone').onclick = () => void app.openLink({ url: new URL('/phone', x.approveUrl).href }).catch(() => {});
   const talk = canSay(app);
@@ -87,19 +92,46 @@ async function call(name: 'get_transfer' | 'cancel_transfer'): Promise<boolean> 
   const next = r.structuredContent as unknown as Transfer;
   const changed = known && next.status !== t!.status;
   const redraw = !known || changed || next.phone !== t!.phone;
+  if (changed) news = result(t!.status, next) ?? news;
   t = next; known = true;
   if (redraw) render();
   if (changed) await app.updateModelContext({ content: [{ type: 'text', text: `${who(t)}への ${money(t.amount)} の振込: ${TITLE[t.status]}。画面に表示済み。` }] }).catch(() => {});
   return true;
 }
 
+/** 利用者が承認した後の結果。会話の文が「まだ振り込まれていない」のまま終わらないように、事実だけを送る */
+function result(before: Status, x: Transfer): string | undefined {
+  const what = `${who(x)}への ${money(x.amount)}の振込`;
+  if (before === 'PENDING') {
+    if (x.status === 'DONE') return `${what}を承認し、振り込みました`;
+    if (x.status === 'SENDING') return `${what}を承認しました。相手の銀行に届いたかは、銀行が確かめています`;
+    if (x.status === 'RETURNED') return `${what}を承認しましたが、届かずに口座へ戻りました`;
+    if (x.status === 'FAILED') return `${what}を承認しましたが、振り込めませんでした`;
+  }
+  if (before === 'SENDING') {
+    // 途中の知らせをまだ送っていなければ、結果だけを 1 回で送る
+    if (x.status === 'DONE') return news ? `${what}を承認し、振り込みました` : `${what}が、相手の銀行に届きました`;
+    if (x.status === 'RETURNED') return news ? `${what}を承認しましたが、届かずに口座へ戻りました` : `${what}は、届かずに口座へ戻りました`;
+  }
+  return undefined;
+}
+async function tell() {
+  const text = news;
+  news = undefined;
+  if (text && canSay(app)) await say(app, text);
+}
+
 async function check() {
   clearTimeout(timer);
   if (!t || checking || document.hidden) return;
   checking = true;
+  const before = t.status;
   let ok = false;
   try { ok = await call('get_transfer'); } catch { /* 下で知らせ、次の回でもう一度試す */ } finally { checking = false; }
-  $('error').textContent = ok ? '' : '振込の状態を確かめられません。もう一度試しています。';
+  if (!ok) $('error').textContent = RETRY;
+  else if ($('error').textContent === RETRY) $('error').textContent = '';
+  // 届いたかの確認はふつうすぐ済むので、確かめ始めた直後は送らずに、次の回まで待つ
+  if (ok && !(t.status === 'SENDING' && before !== 'SENDING')) await tell();
   if (!ok || t.status === 'PENDING' || t.status === 'SENDING') timer = setTimeout(check, ok ? 3000 : 6000);
 }
 
@@ -121,5 +153,6 @@ async function revise() {
   }
   // 取り消しと承認が重なり、振込が先に済んでいたときは、直す話に進まない
   if (t!.status === 'CANCELLED' && canSay(app)) await say(app, `${who(x)}への ${money(x.amount)} の振込を直したい`);
+  else await tell();
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void check(); });

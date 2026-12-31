@@ -14,7 +14,7 @@ const idsIn = (r: any) => [...said(r).matchAll(/transactionId: (tx-\w+)/g)].map(
 const find = async (a: Person, args: object) => { const [id, ...rest] = idsIn(await a.call('look_up_transaction', args)); expect(rest).toEqual([]); return id!; };
 const draft = async (a: Person, transactionId: string, kind: string, more: object = {}) => a.call('prepare_report', { transactionId, kind, story: '覚えがない', ...more });
 const submit = async (a: Person, r: any) => (await a.call('submit_report', { id: r.structuredContent.id })).structuredContent;
-const send = async (a: Person, bank: string, accountNumber: string, amount: number) => { const p = await a.call('prepare_transfer', { bank, accountNumber, amount }); expect((await approve(a, `/approve/${p.structuredContent.id}`)).status).toBe(200); };
+const send = async (a: Person, bank: string, branchCode: string, accountNumber: string, amount: number) => { const p = await a.call('prepare_transfer', { bank, branchCode, accountNumber, amount }); expect((await approve(a, `/approve/${p.structuredContent.id}`)).status).toBe(200); };
 
 describe('身に覚えのない支払い', () => {
   it('名義が分かりにくいだけの支払いは、正体と過去の支払いが分かる。不審な支払いは、登録がないと分かる', async () => {
@@ -125,10 +125,10 @@ describe('身に覚えのない支払い', () => {
 
 describe('振込の間違いと詐欺', () => {
   it('ほかの銀行への振込は返金でき、ゲッコー銀行どうしは返金しない。口座番号の全桁は出ない', async () => {
-    const [a, b] = [await person('辛'), await person('壬')], number = (await accountOf(b.userId))!.number;
-    await send(a, 'みかづき銀行', '2051834', 3000); await send(a, 'ゲッコー銀行', number, 4000);
+    const [a, b] = [await person('辛'), await person('壬')], { number, branch } = (await accountOf(b.userId))!;
+    await send(a, 'みかづき銀行', '301', '2051834', 3000); await send(a, 'ゲッコー銀行', branch, number, 4000);
     const look = await a.call('look_up_transaction', { amount: 3000, name: '星野' });
-    expect(said(look)).toMatch(/星野 太郎（みかづき銀行 末尾 1834）[\s\S]*wrong_transfer[\s\S]*scam_transfer/);
+    expect(said(look)).toMatch(/星野 太郎（みかづき銀行 ほしぞら支店 末尾 1834）[\s\S]*wrong_transfer[\s\S]*scam_transfer/);
     const tx = idsIn(look)[0]!;
     expect(said(await draft(a, tx, 'unknown_payment'))).toContain('本人がパスキーで承認した振込');
     const p = await draft(a, tx, 'wrong_transfer', { intended: '青葉 さん' });

@@ -45,9 +45,10 @@ for (let t = Date.UTC(2026, 10, 28); t <= Date.UTC(2026, 11, 28); t += 86400e3) 
 }
 const month = all.filter((l) => l.at >= '2026-11-28');
 const balance = { aiCard: 43270, aiCards: 3, last4: '4821', balance: all[0].balance, asOf: '2026-12-28T10:24:00', from: '2026-11-28', days, topDeposit: { day: '2026-12-25', category: '給与' }, ...EXTRA, in: sum(month, 1), out: sum(month, -1) + EXTRA.cardSpent };
-const transfer = { id: 'x'.repeat(32), name: '星野 太郎', bank: 'みかづき銀行', last4: '1834', fromLast4: '4821', amount: 3000, fee: 0, status: 'PENDING', balanceAfter: all[0].balance - 3000 };
+const OWN = { code: '102', name: 'いしがき支店' }, THEIRS = { code: '301', name: 'ほしぞら支店' }, OWN_TEXT = 'いしがき支店（102） 普通預金\u00a03104821';
+const transfer = { id: 'x'.repeat(32), name: '星野 太郎', bank: 'みかづき銀行', branch: THEIRS, last4: '1834', fromLast4: '4821', amount: 3000, fee: 0, status: 'PENDING', balanceAfter: all[0].balance - 3000 };
 /** 画面だけが読む全桁 */
-const numbers = { number: '2051834', fromNumber: '3104821' };
+const numbers = { number: '2051834', fromNumber: '3104821', branch: THEIRS, fromBranch: OWN };
 
 const SHOPS = ['ひだまり日用品店', 'あさつゆ食品', 'つきあかり電器', 'こはる書房', 'あまやどり薬店'];
 // 見本の説明文は、サーバーと同じ関数で作る
@@ -60,7 +61,8 @@ const budget = [cardOf(0), cardOf(1, { total: 30000, perPayment: 10000, approveO
 const uses = [{ at: '2026-12-29T10:24:00', description: SHOPS[0], amount: -1276, held: true }, { at: '2026-12-29T09:10:00', description: `返金 ${SHOPS[0]}`, amount: 780, held: false }, { at: '2026-12-29T09:00:00', description: SHOPS[0], amount: -780, held: false }];
 const viewOf = (phase, cards, over = {}) => ({ id: phase === 'PLAN' ? 'p'.repeat(32) : cards.map((c) => c.id).join(','), phase, ...(phase === 'PLAN' && { status: 'PENDING' }), cards, fromLast4: '4821', note: noteFor(cards.some((c) => c.approveOver !== undefined)), ...over });
 const live = (c, over = {}) => ({ ...c, status: 'ACTIVE', remaining: c.total - 1276, held: 1276, uses, ...over });
-const readLines = ({ name, arguments: a }) => ({ content: [], structuredContent: name === 'get_account_number' ? { number: numbers.fromNumber } : linesOf(a.month ?? '2026-12', a.direction) });
+const BRANCH = process.env.BANK_ID === 'umineko' ? '202' : '102';
+const readLines = ({ name, arguments: a }) => ({ content: [], structuredContent: name === 'get_account_number' ? { number: numbers.fromNumber, branch: OWN } : linesOf(a.month ?? '2026-12', a.direction) });
 
 const hostJs = (await build({
   stdin: {
@@ -140,6 +142,7 @@ async function inspect(p, label, target = p.frames()[1] ?? p) {
   assert.ok(r.actions <= 2, `${label}: 下の操作が ${r.actions} 個`);
   if (shots) await p.screenshot({ path: `${shots}/${label}.png`, fullPage: true });
 }
+const TO = '星野 太郎 さん（みかづき銀行 ほしぞら支店 …1834）';
 const VIEWS = [{ width: 640 }, { width: 640, dark: true }, { width: 320 }, { width: 320, dark: true }];
 const tag = (v) => `${v.width}${v.dark ? '-dark' : ''}`;
 
@@ -149,14 +152,14 @@ try {
     const lines = readLines;
     for (const [name, data, tool] of [['balance', balance, lines], ['transactions', linesOf('2026-12', 'all'), lines]]) {
       const c = await card(name, data, { ...v, tool });
-      if (name === 'balance') await c.f.locator('#title', { hasText: '普通預金 3104821' }).waitFor();
+      if (name === 'balance') await c.f.locator('#title', { hasText: OWN_TEXT }).waitFor();
       const OUT = 'うち AI 用カードでの買い物 1,276円\nほかに AI 用カードへ取り分け 45,000円', IN = 'ほかに AI 用カードから戻し 4,220円\nほかに返金 780円';
       assert.deepEqual(name === 'balance' ? [await c.f.locator('#outnote').innerText(), await c.f.locator('#innote').innerText()] : [await c.f.locator('#totalnote').innerText()], name === 'balance' ? [OUT, IN] : [OUT]);
       await inspect(c.page, `${name}-${tag(v)}`);
       if (name === 'balance') {
         await c.f.getByRole('button', { name: '明細を見る' }).click();
         await c.f.locator('#lines h2').first().waitFor();
-        assert.equal(await c.f.locator('#title').innerText(), '普通預金 3104821 の明細');
+        assert.equal(await c.f.locator('#title').innerText(), `${OWN_TEXT} の明細`);
         await inspect(c.page, `balance-full-${tag(v)}`);
       }
       if (name === 'transactions') {
@@ -164,7 +167,7 @@ try {
         await c.f.locator('#all').click();
         await c.f.locator('#lines h2').first().waitFor();
         assert.equal(await c.f.locator('#lines li').count(), data.lines.length);
-        await c.f.locator('#title', { hasText: '普通預金 3104821 の明細' }).waitFor();
+        await c.f.locator('#title', { hasText: `${OWN_TEXT} の明細` }).waitFor();
         await inspect(c.page, `transactions-full-${tag(v)}`);
         await c.f.getByRole('button', { name: '2026年11月' }).click();
         await c.f.getByRole('button', { name: '入金' }).click();
@@ -183,8 +186,8 @@ try {
     const c = await card('transfer', transfer, { ...v, tool: () => ({ content: [], structuredContent: now }) });
     await c.f.getByRole('button', { name: '銀行のページで承認する' }).waitFor();
     assert.deepEqual([await c.f.locator('#title').innerText(), await c.f.locator('#still').isVisible(), await c.f.locator('#first').isVisible()], ['振込の準備ができました', true, false]);
-    assert.equal(await c.f.locator('.payee .acct').innerText(), 'みかづき銀行 2051834', '自分で照らし合わせられるように、相手の口座番号は全桁を出す');
-    assert.equal(await c.f.locator('#me').innerText(), 'あなた 3104821');
+    assert.equal(await c.f.locator('.payee .acct').innerText(), 'みかづき銀行 ほしぞら支店（301） 2051834', '自分で照らし合わせられるように、相手の口座番号は全桁を出す');
+    assert.equal(await c.f.locator('#from').innerText(), OWN_TEXT);
     await inspect(c.page, `transfer-1-${tag(v)}`);
     const n = await card('transfer', { ...transfer, first: true }, { ...v, tool: () => ({ content: [], structuredContent: { ...pending, first: true } }) });
     await n.f.getByText('初めての相手です').waitFor();
@@ -207,6 +210,7 @@ try {
     const [walker, end] = await Promise.all(['.walker', '.end.to'].map((s) => c.f.locator(s).boundingBox()));
     assert.ok(end.x - (walker.x + walker.width) < 8, 'ヤモリが相手の手前まで進む');
     assert.match((await c.log()).context.at(-1), /振り込みました/);
+    assert.deepEqual((await c.log()).said, [`${TO}への 3,000円の振込を承認し、振り込みました`]);
     assert.ok(!JSON.stringify(await c.log()).includes('2051834'), '会話には全桁を送らない');
     await c.page.close();
   }));
@@ -234,6 +238,7 @@ try {
     await c.f.getByText('申し出を受け付けました').waitFor();
     assert.deepEqual([await c.f.locator('#act').isVisible(), await c.f.locator('.steps .now').innerText(), (await c.log()).calls.filter((x) => x.name === 'submit_report').length], [false, '受付', 2]);
     assert.match((await c.log()).context.at(-1), /受付番号は R04821736/);
+    assert.deepEqual((await c.log()).said, ['GLB*DIGITALSVC 29,800円の申し出をしました。受付番号は R04821736 です']);
     await inspect(c.page, `report-2-${tag(v)}`);
     await c.page.close();
     const d = await card('report', refunded, { ...v, tool: () => ({ content: [], structuredContent: { ...refunded, more: 0 } }) });
@@ -265,7 +270,7 @@ try {
   ok('引き継ぎのカードは、ケース番号、連絡先、伝わった内容を出し、連絡先が架空だと示す');
 
   await Promise.all(VIEWS.map(async (v) => {
-    const approveUrl = `${ORIGIN}/approve/x`, extra = { fromNumber: numbers.fromNumber };
+    const approveUrl = `${ORIGIN}/approve/x`, extra = { fromNumber: numbers.fromNumber, fromBranch: OWN };
     const plan = viewOf('PLAN', budget);
     let now = { ...plan, ...extra, waiting: 'card', approveUrl }; const calls = [];
     const set = (id, over) => { now = { ...now, cards: now.cards.map((c) => (id.includes(c.id) ? { ...c, ...over } : c)) }; };
@@ -278,7 +283,7 @@ try {
     const c = await card('ai-card', plan, { ...v, tool });
     const see = (label) => inspect(c.page, `ai-card-${label}-${tag(v)}`), press = (name, f = c.f) => f.getByRole('button', { name }).click();
     await c.f.getByRole('button', { name: '銀行のページで承認する' }).waitFor();
-    assert.match(await c.f.locator('body').innerText(), /準備ができました[\s\S]*まだお金は動いていません[\s\S]*合計（3 枚）[\s\S]*45,000円[\s\S]*日用品[\s\S]*10,000円[\s\S]*ひだまり日用品店[\s\S]*3,000円[\s\S]*求めない[\s\S]*1月5日まで[\s\S]*食費[\s\S]*30,000円[\s\S]*あさつゆ食品、あまやどり薬店[\s\S]*3,000円を超えたら求める[\s\S]*毎回求める[\s\S]*普通預金 3104821[\s\S]*承認を求める額を超えた支払いのほかは[\s\S]*AI 用カードの支払いだけ/);
+    assert.match(await c.f.locator('body').innerText(), /準備ができました[\s\S]*まだお金は動いていません[\s\S]*合計（3 枚）[\s\S]*45,000円[\s\S]*日用品[\s\S]*10,000円[\s\S]*ひだまり日用品店[\s\S]*3,000円[\s\S]*求めない[\s\S]*1月5日まで[\s\S]*食費[\s\S]*30,000円[\s\S]*あさつゆ食品、あまやどり薬店[\s\S]*3,000円を超えたら求める[\s\S]*毎回求める[\s\S]*普通預金\s3104821[\s\S]*承認を求める額を超えた支払いのほかは[\s\S]*AI 用カードの支払いだけ/);
     await see('1-plan');
     await press('銀行のページで承認する');
     assert.deepEqual((await c.log()).opened, [approveUrl]);
@@ -289,6 +294,7 @@ try {
     now = { ...viewOf('LIVE', budget.map((x) => live(x))), ...extra };
     await c.f.getByText('全部の残り（合計 45,000円のうち）').waitFor({ timeout: 8000 });
     assert.match((await c.log()).context.at(-1), /「日用品」は使える、残り 8,724円。「食費」は使える/);
+    assert.deepEqual((await c.log()).said, [`AI 用カード${budget.map((x) => `「${x.name}」`).join('')}を承認し、発行しました`]);
     assert.match(await c.f.locator('body').innerText(), /AI 用カード 3 枚[\s\S]*41,172円[\s\S]*日用品[\s\S]*残り 8,724円[\s\S]*ひだまり日用品店[\s\S]*合計 10,000円のうち/);
     assert.equal(await c.f.locator('#act button:visible').count(), 1);
     await see('3-list');
@@ -319,6 +325,7 @@ try {
     await look('7-resume');
     now = { ...single, ...extra };
     await o.f.getByRole('button', { name: '停止する' }).waitFor({ timeout: 8000 });
+    assert.deepEqual((await o.log()).said, ['AI 用カード「食費」の停止の解除を承認し、使えるようになりました']);
     // 解約は元に戻せないので、もう一度押して確かめる
     await press('解約して残額を戻す', o.f);
     assert.ok(!calls.some(([, a]) => a.action === 'close'));
@@ -414,7 +421,7 @@ try {
     await c.page.close();
     for (const status of ['CANCELLED', 'FAILED', 'EXPIRED', 'SUPERSEDED', 'ENDED']) {
       const data = status === 'ENDED' ? viewOf('LIVE', [live(budget[0], { status })]) : viewOf('PLAN', budget, { status });
-      const e = await card('ai-card', status === 'ENDED' ? data : viewOf('PLAN', budget), { calm: true, tool: () => ({ content: [], structuredContent: { ...data, fromNumber: numbers.fromNumber } }) });
+      const e = await card('ai-card', status === 'ENDED' ? data : viewOf('PLAN', budget), { calm: true, tool: () => ({ content: [], structuredContent: { ...data, fromNumber: numbers.fromNumber, fromBranch: OWN } }) });
       await e.f.locator('#note', { hasText: 'お金は動いていません' }).or(e.f.locator('#note', { hasText: '残額が普通預金に戻ります' })).waitFor();
       assert.equal(await e.f.getByRole('button', { name: '承認する' }).count(), 0);
       assert.equal(await e.f.locator('#still').isVisible(), false);
@@ -442,10 +449,10 @@ try {
       assert.equal(await c.f.locator('#now').isVisible(), false);
       await c.f.getByRole('button', { name: '2026年11月' }).click();
       await c.f.locator('#lines h2', { hasText: '11月' }).first().waitFor();
-      assert.equal(await c.f.locator('#title').innerText(), '普通預金 3104821 の明細');
+      assert.equal(await c.f.locator('#title').innerText(), `${OWN_TEXT} の明細`);
       await mode(c, 'inline');
       await c.f.locator('#now').waitFor();
-      assert.deepEqual([await c.f.locator('#title').innerText(), await c.f.locator('#detail').isVisible()], ['普通預金 3104821', false]);
+      assert.deepEqual([await c.f.locator('#title').innerText(), await c.f.locator('#detail').isVisible()], [OWN_TEXT, false]);
       await inspect(c.page, 'balance-back');
     }
     assert.deepEqual((await c.log()).said, []);
@@ -458,12 +465,12 @@ try {
     await mode(slow, 'inline');
     release();
     await slow.page.waitForTimeout(300);
-    assert.deepEqual([await slow.f.locator('#title').innerText(), await slow.f.locator('#detail').isVisible(), await slow.f.locator('#wait').isVisible()], ['普通預金 3104821', false, false]);
+    assert.deepEqual([await slow.f.locator('#title').innerText(), await slow.f.locator('#detail').isVisible(), await slow.f.locator('#wait').isVisible()], [OWN_TEXT, false, false]);
     await slow.page.close();
     const broken = await card('balance', balance, { tool: () => ({ isError: true, content: [{ type: 'text', text: '調べられませんでした。' }] }) });
     await broken.f.getByRole('button', { name: '明細を見る' }).click();
     await broken.f.getByText('調べられませんでした。').waitFor();
-    assert.equal(await broken.f.locator('#title').innerText(), '普通預金 …4821 の明細', '全桁を読めないときだけ末尾 4 桁');
+    assert.equal(await broken.f.locator('#title').innerText(), '普通預金\u00a0…4821 の明細', '全桁を読めないときだけ末尾 4 桁');
     await broken.page.close();
   }
   ok('残高のカードを大きく開くと明細になり、閉じると残高に戻る。会話には何も送らない');
@@ -499,12 +506,45 @@ try {
     await c.page.close();
   }
   ok('終わった振込を開き直しても、承認ボタンは一度も出ない');
+
+  // 承認の結果を会話に送る。届いたかの確認がすぐ済めば 1 回、長引けば途中と結果の 2 回
+  await Promise.all([
+    [['DONE'], [`${TO}への 3,000円の振込を承認し、振り込みました`]],
+    [['SENDING', 'DONE'], [`${TO}への 3,000円の振込を承認し、振り込みました`]],
+    [['SENDING', 'SENDING', 'DONE'], [`${TO}への 3,000円の振込を承認しました。相手の銀行に届いたかは、銀行が確かめています`, `${TO}への 3,000円の振込が、相手の銀行に届きました`]],
+    [['SENDING', 'RETURNED'], [`${TO}への 3,000円の振込を承認しましたが、届かずに口座へ戻りました`]],
+    [['FAILED'], [`${TO}への 3,000円の振込を承認しましたが、振り込めませんでした`]],
+    [['CANCELLED'], []], [['EXPIRED'], []],
+  ].map(async ([steps, said]) => {
+    const queue = ['PENDING', ...steps];
+    const c = await card('transfer', transfer, { calm: true, tool: () => ({ content: [], structuredContent: { ...transfer, ...numbers, approveUrl: `${ORIGIN}/approve/x`, status: queue.length > 1 ? queue.shift() : queue[0] } }) });
+    await c.f.getByText('承認すると、そのことをこの画面が会話に送ります。').waitFor();
+    await c.page.waitForTimeout(3300 * (steps.length + 1));
+    assert.deepEqual((await c.log()).said, said, steps.join());
+    // 会話を開き直しても、もう一度は送らない
+    await c.page.evaluate(() => window.again());
+    await c.page.waitForTimeout(800);
+    assert.equal((await c.log()).said.length, said.length, `${steps}: 開き直した後`);
+    await c.page.close();
+  }));
+  for (const [caps, fail] of [[{ ...FULL, message: undefined }, false], [FULL, true]]) {
+    let status = 'PENDING';
+    const c = await card('transfer', transfer, { calm: true, caps, tool: () => ({ content: [], structuredContent: { ...transfer, ...numbers, approveUrl: `${ORIGIN}/approve/x`, status } }) });
+    await c.page.evaluate((x) => { window.failSay = x; }, fail);
+    await c.f.getByRole('button', { name: '銀行のページで承認する' }).waitFor();
+    assert.equal(await c.f.getByText('この画面が会話に送ります').count(), fail ? 1 : 0);
+    status = 'DONE';
+    await c.f.getByText('振り込みました', { exact: true }).waitFor({ timeout: 8000 });
+    if (fail) await c.f.getByText('振り込みました」と入力してください').waitFor();
+    await c.page.close();
+  }
+  ok('振込の承認の結果を会話に 1 回だけ送り、送れないときは入力する文を案内する');
   {
     const calls = [];
     const c = await card('transfer', transfer, { tool: (p) => { calls.push(p.name); return { content: [], structuredContent: p.name === 'cancel_transfer' ? { ...transfer, status: 'CANCELLED', balanceAfter: undefined } : { ...transfer, ...numbers, approveUrl: `${ORIGIN}/approve/x` } }; } });
     await c.f.getByRole('button', { name: '修正する' }).click();
     await c.f.getByText('取り消しました').waitFor();
-    assert.deepEqual([calls.at(-1), (await c.log()).said], ['cancel_transfer', [`星野 太郎 さん（みかづき銀行 …1834）への 3,000円 の振込を直したい`]]);
+    assert.deepEqual([calls.at(-1), (await c.log()).said], ['cancel_transfer', [`星野 太郎 さん（みかづき銀行 ほしぞら支店 …1834）への 3,000円 の振込を直したい`]]);
     await c.page.close();
     const e = await card('balance', '口座がまだありません。', { isError: true });
     await e.f.getByText('口座がまだありません。').waitFor();
@@ -543,9 +583,9 @@ try {
   const bundled = await build({ stdin: { resolveDir: `${root}apps/bank/src/pages`, loader: 'ts', contents: "export * from './pages.ts'; export * from './views.ts';" }, bundle: true, write: false, format: 'esm', platform: 'node', loader: { '.txt': 'text' }, external: ['@aws-sdk/*'] });
   const pages = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`);
   const now = 1_798_000_000, expiresAt = now + 300, id32 = 'x'.repeat(32);
-  const transferOf = (over = {}) => pages.transferView({ id: id32, name: '星野 太郎', bank: 'みかづき銀行', ...numbers, amount: 1000000, expiresAt, ...over }, now);
+  const transferOf = (over = {}) => pages.transferView({ id: id32, name: '星野 太郎', bank: 'みかづき銀行', ...numbers, branch: '301', fromBranch: BRANCH, amount: 1000000, expiresAt, ...over }, now);
   const view = transferOf();
-  const planOf = (cards) => pages.planView({ id: id32, cards, fromNumber: numbers.fromNumber, expiresAt }, (x) => x, now);
+  const planOf = (cards) => pages.planView({ id: id32, cards, fromNumber: numbers.fromNumber, fromBranch: BRANCH, expiresAt }, (x) => x, now);
   const issue = planOf([cardOf(0, { name: 'ひだまり日用品店ほか', total: 100000, perPayment: 20000, shops: SHOPS.slice(0, 3) })]), issues = planOf([...budget, cardOf(3)]);
   const lift = pages.resumeView({ ...budget[1], id: id32, expiresAt }, budget[1].shops, 28400, now);
   const pay = pages.paymentView({ id: id32, cardName: '食費', shopName: SHOPS[1], amount: 3280, expiresAt }, 28724, now);
@@ -576,7 +616,7 @@ try {
         // カードの条件を承認するときは、条件を読み終えた先にボタンが来る
         if (name === 'approve' || (v.width !== 320 && name === 'pay')) assert.ok(await page.locator('#ok').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight), `${name}: 承認ボタンが最初から見える`);
         const want = {
-          issue: /カードを発行しますか[\s\S]*合計\s*100,000[\s\S]*ひだまり日用品店、あさつゆ食品、つきあかり電器[\s\S]*20,000円[\s\S]*1月5日まで[\s\S]*銀行はあなたに承認を求めません[\s\S]*普通預金 3104821/,
+          issue: /カードを発行しますか[\s\S]*合計\s*100,000[\s\S]*ひだまり日用品店、あさつゆ食品、つきあかり電器[\s\S]*20,000円[\s\S]*1月5日まで[\s\S]*銀行はあなたに承認を求めません[\s\S]*支店（\d{3}） 普通預金\s3104821/,
           issues: /カードを 4 枚発行しますか[\s\S]*合計\s*55,000[\s\S]*日用品[\s\S]*10,000円[\s\S]*食費[\s\S]*30,000円[\s\S]*あさつゆ食品、あまやどり薬店[\s\S]*3,000円を超えたら求める[\s\S]*毎回求める[\s\S]*こはる書房[\s\S]*承認を求める額を超えた支払いのほかは/,
           lift: /残り\s*28,400[\s\S]*食費[\s\S]*10,000円[\s\S]*3,000円を超えたら求める[\s\S]*1月5日まで/,
           pay: /この支払いを承認しますか[\s\S]*3,280[\s\S]*あさつゆ食品[\s\S]*食費[\s\S]*1 回だけ使えるカード番号[\s\S]*28,724円/,
@@ -670,7 +710,7 @@ try {
     await page.waitForTimeout(600);
     await shot('4-approve');
     assert.equal(await notice.isVisible(), false);
-    assert.match(await sheet.innerText(), /1,000,000[\s\S]*星野 太郎[\s\S]*みかづき銀行 2051834[\s\S]*普通預金 3104821[\s\S]*あと約5分[\s\S]*承認する/);
+    assert.match(await sheet.innerText(), /1,000,000[\s\S]*星野 太郎[\s\S]*みかづき銀行 ほしぞら支店（301） 2051834[\s\S]*支店（\d{3}） 普通預金\s3104821[\s\S]*あと約5分[\s\S]*承認する/);
     assert.ok(await sheet.locator('#ok').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight), '承認ボタンが最初から見える');
     // 閉じても通知は残り、押すとまた出る
     await sheet.getByRole('button', { name: '承認せずに閉じる' }).click();
@@ -713,7 +753,7 @@ try {
     await page.waitForTimeout(600);
     await shot('9-card');
     assert.ok(await sheet.evaluate((e) => e.querySelector('#v').getBoundingClientRect().bottom <= e.querySelector('.dock').getBoundingClientRect().top), '条件がボタンに隠れない');
-    assert.match(await sheet.innerText(), /合計\s*100,000[\s\S]*ひだまり日用品店、あさつゆ食品、つきあかり電器[\s\S]*20,000円[\s\S]*1月5日まで[\s\S]*銀行はあなたに承認を求めません[\s\S]*普通預金 3104821/);
+    assert.match(await sheet.innerText(), /合計\s*100,000[\s\S]*ひだまり日用品店、あさつゆ食品、つきあかり電器[\s\S]*20,000円[\s\S]*1月5日まで[\s\S]*銀行はあなたに承認を求めません[\s\S]*支店（\d{3}） 普通預金\s3104821/);
     assert.doesNotMatch(await sheet.innerText(), /朝日|振込/);
     await sheet.locator('#ok').click();
     await sheet.getByRole('heading', { name: 'AI 用カードを発行しました' }).waitFor();

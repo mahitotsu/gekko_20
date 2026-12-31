@@ -160,7 +160,7 @@ describe('AI 用カードの発行、停止、解約', () => {
     // 承認までの間に残高が減った
     while (await balanceOf(a.accountId) >= 100_000) {
       const amount = Math.min(await balanceOf(a.accountId) - 99_999, 1_000_000);
-      await executeTransfer((await prepareTransfer(a.userId, { bank: 'みかづき銀行', number: '1234567' }, amount)).transfer);
+      await executeTransfer((await prepareTransfer(a.userId, { bank: 'みかづき銀行', branch: '301', number: '1234567' }, amount)).transfer);
     }
     await latest(a.userId, 'card', plan.id);
     expect(await executePlan(plan)).toBe('FAILED');
@@ -168,7 +168,7 @@ describe('AI 用カードの発行、停止、解約', () => {
   });
   it('承認できるのは、振込も含めて最後に用意した 1 件だけ。取り消しと期限切れでも発行されない', async () => {
     const a = await person(), before = await balanceOf(a.accountId);
-    const { transfer } = await prepareTransfer(a.userId, { bank: 'みかづき銀行', number: '1234567' }, 100);
+    const { transfer } = await prepareTransfer(a.userId, { bank: 'みかづき銀行', branch: '301', number: '1234567' }, 100);
     const c1 = await preparePlan(a.userId, [WANT]);
     expect(await executeTransfer(transfer)).toBe('SUPERSEDED');
     expect(await latestApproval(a.userId)).toMatchObject({ kind: 'card', id: c1.id, status: 'PENDING' });
@@ -189,7 +189,7 @@ describe('AI 用カードの発行、停止、解約', () => {
     const changes = [{ total: 50_000 }, { perPayment: 5000 }, { approveOver: 1999 }, { approveOver: undefined }, { shops: ['asatsuyu', 'koharu'] }, { lastDay: '2099-01-01' }, { name: '別' }];
     for (const over of changes) expect(planChallenge(second(over))).not.toBe(c);
     expect(resumeChallenge({ ...plan, ...plan.cards[0]!, id: plan.id, cardId: plan.cards[0]!.id, status: 'PENDING' })).not.toBe(c);
-    const { transfer } = await prepareTransfer(a.userId, { bank: 'みかづき銀行', number: '1234567' }, 5000);
+    const { transfer } = await prepareTransfer(a.userId, { bank: 'みかづき銀行', branch: '301', number: '1234567' }, 5000);
     expect(challengeOf({ ...transfer, id: plan.id, nonce: plan.nonce, expiresAt: plan.expiresAt })).not.toBe(c);
     for (const over of changes) {
       const x = await preparePlan(a.userId, two);
@@ -564,7 +564,7 @@ describe('決めた額を超える支払いの承認', () => {
     await cancelCheck(second.id);
     expect(await executeCheck(second)).toBe('CANCELLED');
     const third = await again();
-    await prepareTransfer(a.userId, { bank: 'みかづき銀行', number: '1234567' }, 1);
+    await prepareTransfer(a.userId, { bank: 'みかづき銀行', branch: '301', number: '1234567' }, 1);
     expect(await executeCheck(third)).toBe('SUPERSEDED');
     // 承認の後、使わないまま時間が過ぎた
     const fourth = await again();

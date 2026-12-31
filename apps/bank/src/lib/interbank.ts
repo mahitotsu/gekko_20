@@ -7,6 +7,7 @@ import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { decodeJwt } from 'jose';
 import { LedgerError, customer, nowJst } from '@gekko/core';
 import { REFERENCE, UnknownSignerError, deliver, keyring, verify, type BankPaper } from '../../../network/src/papers.ts';
+import { branchOr } from './branches.ts';
 import { StateChangedError, accountByNumber, post } from './bank.ts';
 import { BRANDS, brand, type BankId } from './brand.ts';
 import { db, env, setting } from './db.ts';
@@ -28,13 +29,13 @@ async function ask(to: BankId, paper: BankPaper, reference: string, claims: Reco
 }
 
 /** 相手の銀行に、口座の名義を聞く。口座がなければ undefined。答えを読めないときは例外にする */
-export async function askName(to: BankId, number: string): Promise<string | undefined> {
-  const { found, name } = await ask(to, 'account', number, {}, 4000);
+export async function askName(to: BankId, branch: string, number: string): Promise<string | undefined> {
+  const { found, name } = await ask(to, 'account', number, { branch }, 4000);
   if (found === false) return undefined;
   if (found !== true || typeof name !== 'string' || !name) throw new Error('名義の答えを読めません');
   return name;
 }
-export interface Credit { reference: string; number: string; name: string; amount: number; fromName: string }
+export interface Credit { reference: string; branch: string; number: string; name: string; amount: number; fromName: string }
 /** 入金したかどうか。断りは、はっきり断られたときだけ返し、読めない答えは例外にする。例外のときは、入金されたかどうか分からない */
 export async function askCredit(to: BankId, { reference, ...claims }: Credit): Promise<boolean> {
   const { approved } = await ask(to, 'credit', reference, claims, 5000);
@@ -53,34 +54,39 @@ async function open(jws: string, paper: BankPaper) {
 /** 形の正しくない依頼。入金の断りとは分ける。断りと答えると、送った側がお金を戻すため */
 export class BadPaperError extends Error { constructor(message: string) { super(message); this.name = 'BadPaperError'; } }
 
+const BRANCH = /^\d{3}$/;
+/** 支店番号のない依頼は、支店ができる前に作られた振込の頼み直しか、まだ新しくなっていない銀行からのもの */
+const branchIn = (branch: unknown) => String(branchOr(brand().name, branch as string | undefined));
+
 export async function answerName(jws: string): Promise<{ found: boolean; name?: string }> {
   const { claims } = await open(jws, 'account');
-  if (!/^\d{7}$/.test(claims.sub)) throw new BadPaperError('口座番号の形が正しくありません');
-  const name = (await accountByNumber(claims.sub))?.person.name;
+  const branch = branchIn(claims.branch);
+  if (!/^\d{7}$/.test(claims.sub) || !BRANCH.test(branch)) throw new BadPaperError('口座番号の形が正しくありません');
+  const name = (await accountByNumber(branch, claims.sub))?.person.name;
   return name ? { found: true, name } : { found: false };
 }
 
 /** 受けた依頼と、その答え。断った答えも残す。断って相手がお金を戻した後に、遅れて届いた同じ依頼で入金しないため */
-interface Received { approved: boolean; number: string; name: string; amount: number; at: string; userId?: string }
+interface Received { approved: boolean; branch?: string; number: string; name: string; amount: number; at: string; userId?: string }
 const receivedKey = (from: string, reference: string) => ({ pk: `INCOMING#${from}#${reference}`, sk: 'META' });
 /** 入金の仕訳の ID。明細から、振込元の銀行を引くのにも使う */
 export const incomingFrom = (journalId: string) => { const id = journalId.match(/^incoming-([a-z]+)-/)?.[1]; return id && Object.hasOwn(BRANDS, id) ? bankName(id as BankId) : undefined; };
 export const settlement = (id: BankId) => `ext:bank-${id}`;
 
-/** 振込の入金。番号と名義が合う口座があれば入金する。同じ番号の 2 回目からは、最初の答えをそのまま返す */
+/** 振込の入金。支店、番号、名義が合う口座があれば入金する。同じ番号の 2 回目からは、最初の答えをそのまま返す */
 export async function answerCredit(jws: string): Promise<{ approved: boolean }> {
   const { from, claims } = await open(jws, 'credit');
-  const { sub: reference, number, name, amount, fromName } = claims as unknown as Credit & { sub: string };
-  if (!REFERENCE.test(reference) || !/^\d{7}$/.test(number) || typeof name !== 'string' || typeof fromName !== 'string' || !Number.isSafeInteger(amount) || amount < 1) throw new BadPaperError('入金の依頼の形が正しくありません');
+  const { sub: reference, number, name, amount, fromName } = claims as unknown as Credit & { sub: string }, branch = branchIn(claims.branch);
+  if (!REFERENCE.test(reference) || !BRANCH.test(branch) || !/^\d{7}$/.test(number) || typeof name !== 'string' || typeof fromName !== 'string' || !Number.isSafeInteger(amount) || amount < 1) throw new BadPaperError('入金の依頼の形が正しくありません');
   const TableName = env('BANK_TABLE'), Key = receivedKey(from, reference);
   for (let attempt = 0; attempt < 5; attempt++) {
     const old = (await db.send(new GetCommand({ TableName, Key, ConsistentRead: true }))).Item as Received | undefined;
     if (old) {
-      if (old.number !== number || old.name !== name || old.amount !== amount) throw new BadPaperError('同じ番号で、中身の違う依頼です');
+      if (branchIn(old.branch) !== branch || old.number !== number || old.name !== name || old.amount !== amount) throw new BadPaperError('同じ番号で、中身の違う依頼です');
       return { approved: old.approved };
     }
-    const a = await accountByNumber(number), approved = a?.person.name === name, at = nowJst();
-    const Put = { TableName, Item: { ...Key, approved, number, name, amount, at, ...(approved && { userId: a!.userId }) }, ConditionExpression: 'attribute_not_exists(pk)' };
+    const a = await accountByNumber(branch, number), approved = a?.person.name === name, at = nowJst();
+    const Put = { TableName, Item: { ...Key, approved, branch, number, name, amount, at, ...(approved && { userId: a!.userId }) }, ConditionExpression: 'attribute_not_exists(pk)' };
     try {
       if (!approved) await db.send(new PutCommand(Put));
       else await post([{

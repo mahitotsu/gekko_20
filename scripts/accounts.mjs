@@ -91,7 +91,7 @@ export async function removeUsers(users) {
 export async function listAccounts(bank) {
   const items = await collect(paginateScan({ client }, { TableName: BANKS[bank].BANK, FilterExpression: 'sk = :a', ExpressionAttributeValues: { ':a': 'ACCOUNT' } }));
   const rows = await Promise.all(items.map(async (a) => ({
-    bankId: bank, userId: a.userId, bank: BANKS[bank].name, name: a.testName ?? '(名前なし)', last4: a.number.slice(-4), openedAt: a.openedAt, status: a.status,
+    bankId: bank, userId: a.userId, bank: BANKS[bank].name, name: a.testName ?? '(名前なし)', branch: a.branch ?? '1 つ目', last4: a.number.slice(-4), openedAt: a.openedAt, status: a.status,
     passkeys: (await passkeysOf(a.userId, bank)).map((p) => (p.transports ?? []).join('+')).join(', ') || 'なし',
   })));
   return rows.sort((x, y) => (x.openedAt < y.openedAt ? -1 : 1));

@@ -1,4 +1,6 @@
 /** 承認の画面に出す内容。別のタブのページと「スマホ」の小窓で同じものを使う。本人が見る画面なので、口座番号は全桁を出す */
+import { branchText } from '../lib/branches.ts';
+import { brand } from '../lib/brand.ts';
 import type { Plan, Resume } from '../lib/cards.ts';
 import type { ApprovalKind } from '../lib/latest.ts';
 import type { PayCheck } from '../lib/payments.ts';
@@ -28,8 +30,8 @@ const minutesTo = (expiresAt: number, now: number) => Math.max(Math.ceil((expire
 
 export const transferView = (t: Transfer, now: number): ApproveView => ({
   id: t.id, title: '振込の承認', heading: 'この振込を承認しますか', prefix: '', amount: t.amount,
-  facts: [{ label: '振込先', name: t.name, detail: t.bank, number: t.number }],
-  rows: [['振込元', `普通預金 ${t.fromNumber ?? `…${t.fromLast4}`}`], ['手数料', '0円']],
+  facts: [{ label: '振込先', name: t.name, detail: `${t.bank} ${branchText(t.bank, t.branch)}`, number: t.number }],
+  rows: [['振込元', `${branchText(brand().name, t.fromBranch)} 普通預金\u00a0${t.fromNumber ?? `…${t.fromLast4}`}`], ['手数料', '0円']],
   minutes: minutesTo(t.expiresAt, now), done: '振り込みました', after: '会話の中の画面も「振り込みました」に変わります。',
 });
 type Limits = { perPayment: number; approveOver?: number; lastDay: string };
@@ -44,7 +46,7 @@ export function planView(p: Plan, names: (ids: string[]) => string[], now: numbe
   return {
     id: p.id, title: 'AI 用カードの発行', heading: `AI 用カード${countText(n)}発行しますか`, prefix: '合計', amount: p.cards.reduce((s, c) => s + c.total, 0), facts: [],
     cards: p.cards.map((c) => ({ name: c.name, amount: c.total, shops: names(c.shops).join('、'), rows: limitRows(c) })),
-    rows: [['引き落とし元', `普通預金 ${p.fromNumber}`]], note: noteFor(p.cards.some((c) => c.approveOver !== undefined)),
+    rows: [['引き落とし元', `${branchText(brand().name, p.fromBranch)} 普通預金\u00a0${p.fromNumber}`]], note: noteFor(p.cards.some((c) => c.approveOver !== undefined)),
     minutes: minutesTo(p.expiresAt, now), done: `AI 用カード${countText(n)}発行しました`, after: '会話の中の画面も、発行済みに変わります。',
   };
 }

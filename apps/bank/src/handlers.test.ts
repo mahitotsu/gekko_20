@@ -22,12 +22,12 @@ describe('入り口から通しで', () => {
     const s = (await state()).structuredContent;
     expect(s).toMatchObject({ phase: 'PLAN', status: 'PENDING', waiting: 'card', fromNumber: number });
     const path = pathOf(s.approveUrl), page = await visit('GET', path);
-    expect(page.text).toMatch(new RegExp(`AI 用カードを発行しますか[\\s\\S]*5,000[\\s\\S]*ひだまり日用品店[\\s\\S]*2,000円[\\s\\S]*銀行はあなたに承認を求めません[\\s\\S]*普通預金 ${number}`));
+    expect(page.text).toMatch(new RegExp(`AI 用カードを発行しますか[\\s\\S]*5,000[\\s\\S]*ひだまり日用品店[\\s\\S]*2,000円[\\s\\S]*銀行はあなたに承認を求めません[\\s\\S]*普通預金\\s${number}`));
     // 署名なし、別人のパスキー、別の手続きの署名
     expect((await visit('POST', `${path}/verify`, {})).status).toBe(400);
     expect((await approve(b, path)).status).toBe(403);
     expect((await visit('POST', `${path}/verify`, a.signature(randomBytes(32).toString('base64url')))).status).toBe(400);
-    const t = await b.call('prepare_transfer', { bank: 'みかづき銀行', accountNumber: '1234567', amount: 5000 });
+    const t = await b.call('prepare_transfer', { bank: 'みかづき銀行', branchCode: '301', accountNumber: '1234567', amount: 5000 });
     const other = pathOf((await b.call('get_transfer', { id: t.structuredContent.id })).structuredContent.approveUrl);
     const stolen = a.signature((await visit('POST', `${other}/options`, {})).json().challenge);
     expect((await visit('POST', `${path}/verify`, stolen)).status).toBe(400);
@@ -160,7 +160,7 @@ describe('入り口から通しで', () => {
     expect([Object.keys(left).slice(0, 3), values(left.hidamari).at(-1)]).toEqual([['hidamari', 'tsukiakari', 'koharu'], '30000']);
     await a.call('close_ai_card');
     // 振込の用意の後にカードを用意すると、前の振込は承認できず、理由が出る
-    const t = await a.call('prepare_transfer', { bank: 'みかづき銀行', accountNumber: '1234567', amount: 1 });
+    const t = await a.call('prepare_transfer', { bank: 'みかづき銀行', branchCode: '301', accountNumber: '1234567', amount: 1 });
     const c = await a.call('prepare_ai_card', WANT);
     expect((await visit('GET', `/approve/${t.structuredContent.id}`)).text).toContain('新しい手続きを用意したため、この振込は承認できません');
     expect((await a.call('cancel_ai_card', { id: c.structuredContent.id })).structuredContent.status).toBe('CANCELLED');
@@ -204,6 +204,27 @@ describe('入り口から通しで', () => {
     expect(r.structuredContent.out).toBe(own + cardSpent);
     for (const x of [r, l, paid, list, t]) expect(JSON.stringify(x)).not.toContain(number);
     expect(said(await b.call('read_transactions', { month }))).not.toContain('AI 用カード');
+  });
+  it('自分の口座への振込は、受け取る銀行で口座を調べて用意できる。ほかの相手は、1 つ目のフォームで口座も入力できる', async () => {
+    const [g, u] = [await person('寅'), await person('寅', 5, 'umineko')], no = { payee: 'other' };
+    const mine = said(await u.call('get_receiving_account')), number = mine.match(/口座番号: (\d{7})、名義: 寅/)![1]!, branch = mine.match(/支店番号: (\d{3})、/)![1]!;
+    expect(mine).toMatch(/銀行名: うみねこ銀行、支店名: .+支店、支店番号: 20[123]、預金の種類: 普通預金/);
+    const t = await g.call('prepare_transfer', { bank: 'うみねこ銀行', branchCode: branch, accountNumber: number, amount: 1000 });
+    expect(t.structuredContent).toMatchObject({ name: '寅', bank: 'うみねこ銀行', last4: number.slice(-4), status: 'PENDING' });
+    const answer = async (content: object) => g.call('ask_transfer', { amount: 1000 }, { inputResponses: { transfer: { action: 'accept', content } } });
+    const { properties, required } = (await g.call('ask_transfer', { amount: 1000 })).inputRequests.transfer.params.requestedSchema;
+    expect([Object.keys(properties), required]).toEqual([['payee', 'bank', 'branch', 'number'], ['payee']]);
+    const entered = said(await answer({ ...no, bank: 'うみねこ銀行', branch, number }));
+    expect(entered).toMatch(/payee-[0-9a-f]{16} 寅（うみねこ銀行 .+支店 末尾 \d{4}）、金額は 1,000円/); expect(entered).not.toContain(number);
+    expect(said(await answer({ ...no, bank: 'うみねこ銀行', branch, number: '12' }))).toMatch(/7 桁/);
+    expect(said(await answer({ ...no, bank: 'うみねこ銀行', branch: '999', number }))).toMatch(/支店番号 999 の支店は、うみねこ銀行にありません/);
+    // 番号が合っていても、支店が違えば、口座はない
+    expect(said(await answer({ ...no, bank: 'うみねこ銀行', branch: ['201', '202', '203'].find((x) => x !== branch), number }))).toMatch(/口座は、うみねこ銀行にありません/);
+    // 欄が空なら、口座だけをもう一度聞く。候補と番号の両方があれば、どちらかを聞く
+    for (const x of [no, { ...no, bank: '', branch: '', number: '' }, { ...no, number }, { ...no, bank: 'うみねこ銀行', number }]) expect(Object.keys((await answer(x)).inputRequests.account.params.requestedSchema.properties)).toEqual(['bank', 'branch', 'number']);
+    const known = properties.payee.oneOf[0].const;
+    expect(said(await answer({ payee: known, number }))).toMatch(/どちらに振り込むか/);
+    expect(said(await answer({ payee: known, bank: 'うみねこ銀行', number: '' }))).toContain(known);
   });
   it('Claude が使うツールは、すべて使い方に説明がある', async () => {
     const a = await person('癸');

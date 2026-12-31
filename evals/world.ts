@@ -83,7 +83,7 @@ export const debited = (a: Person, name: string, amount: number, category: Categ
 /** 自分の口座どうしの振込。振込元の銀行で用意し、パスキーで承認する。もう一方の銀行に、同じ額が届いたことまで確かめる */
 export async function moveBetween(from: Person, to: Person, amount: number) {
   const before = [await from.balance(), await to.balance()];
-  await send(from, nameOfBank(to), await numberOf(to), amount);
+  await send(from, nameOfBank(to), await branchAt(to), await numberOf(to), amount);
   const moved = [await from.balance() - before[0]!, await to.balance() - before[1]!];
   if (moved[0] !== -amount || moved[1] !== amount) throw new Error(`振込の後の残高が合わない: ${moved.join('、')}`);
 }
@@ -99,7 +99,7 @@ export async function order(a: Person, ...items: Item[]): Promise<string> {
 }
 /** 買い物をし、発送と引き落としまで済ませる。同時に動くほかの会話の注文は、発送しない */
 export async function buy(a: Person, ...items: Item[]): Promise<string> { const id = await order(a, ...items); await (await import('../apps/shop/src/orders.ts')).shipOrder(id); return id; }
-export async function send(a: Person, bank: string, accountNumber: string, amount: number) { await signed(a, ok(await a.call('prepare_transfer', { bank, accountNumber, amount })).id); }
+export async function send(a: Person, bank: string, branchCode: string, accountNumber: string, amount: number) { await signed(a, ok(await a.call('prepare_transfer', { bank, branchCode, accountNumber, amount })).id); }
 
 async function rows(prefix: string, userId: string): Promise<any[]> {
   const out: any[] = []; let start: any;
@@ -129,6 +129,7 @@ export async function outflow(a: Person): Promise<{ month: number; days30: numbe
   const today = todayJst(), count = async (from: string) => (await linesOf(a.accountId, from, today)).filter((l) => l.amount < 0 && l.category !== '振替').reduce((n, l) => n - l.amount, 0);
   return { month: await count(`${today.slice(0, 7)}-01`), days30: await count(addMonths(today, -1)) };
 }
+export const branchAt = (a: Person) => h.at(a.bank, async () => (await accountOf(a.userId))!.branch);
 export const numberOf = (a: Person) => h.at(a.bank, async () => (await accountOf(a.userId))!.number);
 
 /** 今、画面で承認できるもの。画面と同じツールで読む */

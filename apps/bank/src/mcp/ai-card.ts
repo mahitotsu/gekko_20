@@ -4,6 +4,7 @@ import { CLIENT_CAPABILITIES_META_KEY, inputRequired, inputResponse, type McpSer
 import { z } from 'zod';
 import { CARD_LIMITS, MERCHANTS, shopNames, todayJst } from '@gekko/core';
 import { accountOf } from '../lib/bank.ts';
+import { branchOf, branchOr } from '../lib/branches.ts';
 import { brand, pointsInTool } from '../lib/brand.ts';
 import { CardError, NO_CARDS, cancelPlan, closeCard, getPlan, getResume, heldBy, openCardNamed, openCardsOf, planProblem, pocketOf, preparePlan, prepareResume, readCard, stopCard, type Card, type Plan, type PlannedCard, type Want } from '../lib/cards.ts';
 import { env } from '../lib/db.ts';
@@ -246,7 +247,7 @@ export function registerAiCard(server: McpServer, userId: string, noAccount: str
     const view = p && p.status !== 'DONE' ? planned(p.plan, p.status) : liveView(await Promise.all(cards.map((c) => liveCard(c!))), from.fromLast4);
     // この画面のカードの承認待ち。発行か、1 枚だけを見ているときの停止の解除
     const waits = latest?.status === 'PENDING' && (latest.kind === 'card' ? latest.id === id : latest.kind === 'resume' && cards.length === 1 && (await getResume(latest.id))?.resume.cardId === cards[0]!.id);
-    return { ...say(view.phase), structuredContent: { ...view, fromNumber: from.fromNumber, waiting: waits ? latest.kind : undefined, phone: !!waits && phone, approveUrl: waits ? `${issuer}/approve/${latest.id}` : undefined } };
+    return { ...say(view.phase), structuredContent: { ...view, fromNumber: from.fromNumber, fromBranch: branchOf(brand().name, branchOr(brand().name, from.fromBranch)), waiting: waits ? latest.kind : undefined, phone: !!waits && phone, approveUrl: waits ? `${issuer}/approve/${latest.id}` : undefined } };
   };
   registerAppTool(server, 'get_card_state', { title: 'AI 用カードの状態', description: '画面が、AI 用カードの今の状態を読む。', inputSchema: byId, annotations: READ_ONLY, _meta: app }, ({ id }) => state(id));
   registerAppTool(server, 'cancel_ai_card', { title: '発行の取り消し', description: '画面から、承認前の発行を取り消す。', inputSchema: byId, annotations: { ...CHANGE, idempotentHint: true }, _meta: app }, async ({ id }) => {

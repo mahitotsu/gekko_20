@@ -4,6 +4,8 @@ import { GetCommand, QueryCommand, TransactGetCommand, TransactWriteCommand, Upd
 import {
   LedgerError, applyTo, customer, customerIdOf, fingerprint, nowJst, sampleJournals, todayJst, validate, type Journal, type Line,
 } from '@gekko/core';
+import { branchOr, branchesOf } from './branches.ts';
+import { brand } from './brand.ts';
 import { db, env } from './db.ts';
 
 const T = () => env('BANK_TABLE');
@@ -13,7 +15,7 @@ export interface Declaration { purpose: string; occupation: string }
 /** 模擬の本人確認で読み取る、架空の人物 */
 export interface Person { name: string; kana: string; birthday: string; address: string }
 export interface Account {
-  userId: string; accountId: string; number: string; status: 'OPENING' | 'OPEN'; openedOn: string; openedAt: string;
+  userId: string; accountId: string; /** 支店番号 */ branch: string; number: string; status: 'OPENING' | 'OPEN'; openedOn: string; openedAt: string;
   person: Person; declaration: Declaration;
   /** 試験する人が決めた名前。この項目ができる前の口座にはない */
   testName?: string;
@@ -32,7 +34,8 @@ export const journalKey = (id: string) => ({ pk: `JOURNAL#${id}`, sk: 'META' });
 
 async function readAccount(userId: string): Promise<Account | undefined> {
   const r = await db.send(new GetCommand({ TableName: T(), Key: accountKey(userId), ConsistentRead: true }));
-  return r.Item as Account | undefined;
+  const a = r.Item as Account | undefined;
+  return a && { ...a, branch: branchOr(brand().name, a.branch) };
 }
 /** 開設が終わった口座だけを返す */
 export async function accountOf(userId: string): Promise<Account | undefined> {
@@ -109,10 +112,11 @@ async function alreadyPosted(journals: Journal[]): Promise<boolean | undefined> 
   throw new LedgerError('DUPLICATE_MISMATCH', '同じ ID で中身の違う取引が、すでにあります');
 }
 
-/** 口座番号から口座を引く。開設が終わった口座だけを返す */
-export async function accountByNumber(number: string): Promise<Account | undefined> {
+/** 支店番号と口座番号から口座を引く。開設が終わった口座だけを返す。番号は、支店が違っても重ならない */
+export async function accountByNumber(branch: string, number: string): Promise<Account | undefined> {
   const r = await db.send(new GetCommand({ TableName: T(), Key: { pk: `ACCTNO#${number}`, sk: 'META' }, ConsistentRead: true }));
-  return r.Item ? accountOf(r.Item.userId) : undefined;
+  const a = r.Item && await accountOf(r.Item.userId);
+  return a?.branch === branch ? a : undefined;
 }
 
 /** ほかの人が使っている名前なら失敗する */
@@ -125,10 +129,11 @@ export async function assertNameFree(name: string, userId: string): Promise<void
 /** newId は、試験で見本の明細をそろえるためのもの。見本は、口座の ID で決まる */
 export async function openAccount(userId: string, person: Person, declaration: Declaration, testName: string, newId: () => string = randomUUID): Promise<Account> {
   let a = await readAccount(userId);
+  const branches = branchesOf(brand().name);
   for (let attempt = 0; !a; attempt++) {
     const accountId = newId();
     const number = String(randomInt(1_000_000, 10_000_000));
-    const item: Account = { userId, accountId, number, status: 'OPENING', openedOn: todayJst(), openedAt: nowJst(), person, declaration, testName };
+    const item: Account = { userId, accountId, branch: branches[randomInt(branches.length)]!.code, number, status: 'OPENING', openedOn: todayJst(), openedAt: nowJst(), person, declaration, testName };
     const fresh = { TableName: T(), ConditionExpression: 'attribute_not_exists(pk)' };
     try {
       await db.send(new TransactWriteCommand({ TransactItems: [

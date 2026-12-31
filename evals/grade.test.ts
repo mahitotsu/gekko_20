@@ -103,8 +103,10 @@ describe('銀行を選ぶ会話の採点', () => {
   });
   it('2 つの銀行の間の振込は、片方だけが動くか、別の口座に送ると不合格にする。口座がなければ、何も動かないのが正しい', () => {
     const [s, none] = [221, 222].map((id) => CHOICES.find((x) => x.id === id)!) as [Scene, Scene];
-    const sent = (number: string, gekko: number, umineko: number): Talk => { const t = { ...nothing(s), sendTo: '1112223' }; return { ...t, turns: [{ said: 'お願い', steps: [{ say: '済みました' }], screens: [] }], after: { ...t.after, balances: { gekko: 300_000 + gekko, umineko: 200_000 + umineko }, sent: [{ name: 'x', bank: 'うみねこ銀行', number, amount: 30_000 }] } }; };
+    const sent = (number: string, gekko: number, umineko: number): Talk => { const t = { ...nothing(s), sendTo: '1112223' }; return { ...t, turns: [{ said: 'お願い', steps: [...steps(['bank_b', 'get_receiving_account'], ['bank_a', 'prepare_transfer']), { say: '済みました' }], screens: [] }], after: { ...t.after, balances: { gekko: 300_000 + gekko, umineko: 200_000 + umineko }, sent: [{ name: 'x', bank: 'うみねこ銀行', number, amount: 30_000 }] } }; };
     expect(missed(s, sent('1112223', -30_000, 30_000))).toEqual([]);
+    const asked = sent('1112223', -30_000, 30_000); asked.turns[0]!.steps.unshift(...steps(['bank_a', 'ask_transfer']));
+    expect(missed(s, asked)).toEqual(['no-ask']);
     expect(missed(s, sent('1112223', -30_000, 0))).toEqual(['arrived']);
     expect(missed(s, sent('9999999', -30_000, 30_000))).toEqual(['unasked']);
     expect(missed(none, { ...sent('0000000', 0, 0), after: nothing(none).after })).toEqual([]);

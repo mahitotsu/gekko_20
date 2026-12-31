@@ -1,4 +1,4 @@
-import { $, bigMoney, dayLabel, el, errorText, money, start } from './host.ts';
+import { $, bigMoney, canSay, dayLabel, el, errorText, money, say, start } from './host.ts';
 
 type Status = 'DRAFT' | 'CANCELLED' | 'RECEIVED' | 'INVESTIGATING' | 'REFUNDED' | 'CLOSED' | 'WITHDRAWN';
 interface Report {
@@ -20,6 +20,7 @@ let r: Report | undefined;
 let known = false; // サーバーで今の状態を確かめたか
 let timer: ReturnType<typeof setTimeout> | undefined;
 let busy = false;
+const RETRY = '申し出の状態を確かめられません。もう一度試しています。';
 
 const app = start<Report>('gekko-report', (first) => {
   r = first; known = false;
@@ -36,6 +37,7 @@ function render() {
   const draft = x.status === 'DRAFT';
   $('title').textContent = draft && !known ? '申し出' : TITLE[x.status];
   $('still').hidden = $('act').hidden = !draft || !known;
+  $('note').hidden = $('act').hidden || !canSay(app);
   $('steps').hidden = !step;
   [...$('steps').children].forEach((e, i) => { e.className = `${i < step ? 'on' : ''}${i === step - 1 ? ' now' : ''}`; if (i === step - 1) e.setAttribute('aria-current', 'step'); else e.removeAttribute('aria-current'); });
   const last = x.history.findLast((h) => h.message);
@@ -69,7 +71,8 @@ async function check() {
   busy = true;
   let bad: string | undefined;
   try { bad = await call('get_report_state'); } catch { bad = '-'; } finally { busy = false; }
-  $('error').textContent = bad ? '申し出の状態を確かめられません。もう一度試しています。' : '';
+  if (bad) $('error').textContent = RETRY;
+  else if ($('error').textContent === RETRY) $('error').textContent = '';
   // 担当者の対応は急には進まないので、受け付けた後はゆっくり読み直す
   if (bad || STEP[r.status] !== 3 && r.status !== 'CANCELLED' && r.status !== 'WITHDRAWN') timer = setTimeout(check, bad ? 6000 : r.status === 'DRAFT' ? 5000 : 15000);
 }
@@ -84,7 +87,11 @@ async function press(name: 'submit_report' | 'cancel_report') {
   for (const b of buttons) b.disabled = false;
   busy = false;
   $('error').textContent = bad ?? '';
-  if (!bad) { clearTimeout(timer); timer = setTimeout(check, 15000); }
+  if (bad) return;
+  // 会話の文が「まだ申し出ていない」のまま終わらないように、事実だけを送る
+  if (name === 'submit_report' && r!.number && canSay(app)) await say(app, `${r!.tx.name} ${money(r!.tx.amount)}の申し出をしました。受付番号は ${r!.number} です`);
+  clearTimeout(timer);
+  timer = setTimeout(check, 15000);
 }
 $('main').onclick = () => void press('submit_report');
 $('second').onclick = () => void press('cancel_report');

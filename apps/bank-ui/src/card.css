@@ -10,7 +10,7 @@ body{margin:0;padding:1rem 1.25rem 1.25rem;font:var(--font-text-sm-size,14px)/1.
 .head{display:flex;justify-content:space-between;align-items:center;gap:.125rem 1rem;flex-wrap:wrap}
 h1{margin:0;font-size:inherit;font-weight:600;overflow-wrap:anywhere}.soft{color:var(--soft);font-size:.75rem}
 .big{margin-top:.25rem;font-size:1.5rem;font-weight:600;line-height:1.2;letter-spacing:-.01em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.big small{margin-left:.25rem;font-size:50%;letter-spacing:0}
-dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.35rem 1rem;margin:.75rem 0 0;padding-top:.75rem;border-top:1px solid var(--rule)}dt{color:var(--soft)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.35rem 1rem;margin:.75rem 0 0;padding-top:.75rem;border-top:1px solid var(--rule)}dt{color:var(--soft)}dd{margin:0;word-break:keep-all;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .num{font-variant-numeric:tabular-nums;white-space:nowrap}
 button{min-height:36px;padding:.35rem .875rem;border:1px solid var(--accent);border-radius:var(--r);background:var(--accent);color:var(--on);font:inherit;font-weight:600;cursor:pointer}
 button.quiet{padding:.35rem 0;border-color:transparent;background:transparent;color:var(--soft);font-size:.75rem;font-weight:400;text-align:left;text-decoration:underline}

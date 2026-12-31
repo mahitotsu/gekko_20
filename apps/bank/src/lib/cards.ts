@@ -22,13 +22,13 @@ export interface PlannedCard extends CardTerms {
 }
 /** まとめて発行する手続き。中身は書き換えず、直すときは作り直す */
 export interface Plan extends Signed {
-  accountId: string; fromLast4: string; fromNumber: string; cards: PlannedCard[];
+  accountId: string; fromLast4: string; fromNumber: string; /** 支店ができる前のものにはない */ fromBranch?: string; cards: PlannedCard[];
   status: 'PENDING' | 'CANCELLED' | 'FAILED' | 'DONE'; doneAt?: string;
 }
 /** 承認したが、まだ引き落としていない支払い。お店が発送して確定すると引き落とし、取り消しか期限切れで消える */
 export interface Hold { shop: string; orderId: string; amount: number; at: string }
 export interface Card extends CardTerms {
-  id: string; userId: string; accountId: string; fromLast4: string; fromNumber: string; pocketId: string;
+  id: string; userId: string; accountId: string; fromLast4: string; fromNumber: string; fromBranch?: string; pocketId: string;
   /** 複数枚にする前のカードにはない */
   name?: string;
   /** ACTIVE、STOPPED、CLOSED のほかは、複数枚にする前に、発行されずに終わったもの */
@@ -115,7 +115,7 @@ export async function preparePlan(userId: string, want: Want[]): Promise<Plan> {
     const { id } = signedPart();
     return { id, name: nameFor(w), pocketId: `card-${id}`, total: w.total, perPayment: w.perPayment, ...(w.approveOver !== undefined && { approveOver: w.approveOver }), shops: w.shops, lastDay: lastDayFor(today, w.days) };
   });
-  const plan: Plan = { ...signedPart(), userId, accountId: a.accountId, fromLast4: a.number.slice(-4), fromNumber: a.number, cards, status: 'PENDING' };
+  const plan: Plan = { ...signedPart(), userId, accountId: a.accountId, fromLast4: a.number.slice(-4), fromNumber: a.number, fromBranch: a.branch, cards, status: 'PENDING' };
   await db.send(new TransactWriteCommand({ TransactItems: [
     { Put: { TableName: T(), Item: { ...planKey(plan.id), ...plan }, ConditionExpression: 'attribute_not_exists(pk)' } },
     latestPut(userId, 'card', plan.id),
@@ -172,7 +172,7 @@ export async function executePlan(p: Plan): Promise<ApprovalStatus> {
         walletPut(p.userId, wallet, [...wallet.open, ...p.cards.map((c) => ({ cardId: c.id, name: c.name, shops: c.shops, total: c.total }))]),
         ...p.cards.map((c) => ({ Put: {
           TableName: T(), ConditionExpression: 'attribute_not_exists(pk)',
-          Item: { ...cardKey(c.id), ...c, userId: p.userId, accountId: p.accountId, fromLast4: p.fromLast4, fromNumber: p.fromNumber, status: 'ACTIVE', rev: 1, issuedAt: at },
+          Item: { ...cardKey(c.id), ...c, userId: p.userId, accountId: p.accountId, fromLast4: p.fromLast4, fromNumber: p.fromNumber, ...(p.fromBranch && { fromBranch: p.fromBranch }), status: 'ACTIVE', rev: 1, issuedAt: at },
         } })),
       ]);
       break;

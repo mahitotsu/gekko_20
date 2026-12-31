@@ -1,6 +1,7 @@
 /** 困ったときの相談。Claude が話を聞き、銀行は、取引の事実、申し出の受付、進み具合を返す。どう応対するかは、銀行から指示しない */
 import { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import type { McpServer } from '@modelcontextprotocol/server';
+import { branchName } from '../lib/branches.ts';
 import { isDay } from '@gekko/core';
 import { z } from 'zod';
 import { accountOf } from '../lib/bank.ts';
@@ -48,7 +49,7 @@ const view = (r: Report, more = 0) => ({
 });
 export type ReportView = ReturnType<typeof view>;
 
-const subject = (r: Report) => `${time(r.tx.at)} の ${r.tx.name}${r.tx.to ? `（${r.tx.to.bank} 末尾 ${r.tx.to.last4}）への振込` : ''} ${yen(r.tx.amount)}`;
+const subject = (r: Report) => `${time(r.tx.at)} の ${r.tx.name}${r.tx.to ? `（${[r.tx.to.bank, r.tx.to.branch].filter(Boolean).join(' ')} 末尾 ${r.tx.to.last4}）への振込` : ''} ${yen(r.tx.amount)}`;
 function reportText(r: Report): string {
   const last = r.history.findLast((h) => h.message);
   return [`受付番号 ${r.number}: ${KIND[r.kind]}。対象は ${subject(r)}。状態は「${STATUS[r.status]}」${r.refund ? `。普通預金に ${yen(r.refund)} を戻した` : ''}。`,
@@ -65,7 +66,7 @@ async function detailText(userId: string, d: Detail): Promise<string> {
     `${time(l.at)} ${l.description} ${yen(Math.abs(l.amount))} の${l.amount < 0 ? '出金' : '入金'}。${l.source === 'CARD' ? 'AI 用カードでの取引' : '普通預金の取引'}。分類は「${l.category}」`,
     ...(d.biller ? [`明細の名義について: ${d.biller.about}`] : []),
     ...(c ? [`AI 用カード「${card?.name ?? shopOf(c)}」（${card?.status === 'ACTIVE' ? '使える状態' : card?.status === 'STOPPED' ? '停止中' : '解約済み'}）で、${shopOf(c)} の注文 ${c.orderId} を支払ったもの。Claude などの AI から依頼された支払い。取引番号は ${c.number ?? 'なし'}${c.refunded ? `。${yen(c.refunded)} が返金済み` : ''}`] : []),
-    ...(t ? [`相手は ${t.name}（${t.bank} 末尾 ${t.number.slice(-4)}）。本人のパスキーで承認された。${t.first ? '用意した時点で、初めての相手だった' : '用意した時点で、候補にある相手だった'}`] : []),
+    ...(t ? [`相手は ${t.name}（${t.bank} ${branchName(t.bank, t.branch)} 末尾 ${t.number.slice(-4)}）。本人のパスキーで承認された。${t.first ? '用意した時点で、初めての相手だった' : '用意した時点で、候補にある相手だった'}`] : []),
     ...(d.from ? [`${d.from}からの振込`] : []),
     ...(l.amount < 0 ? [others.length ? `同じ${t ? '名前の相手' : '請求元'}への、ほかの出金は ${others.length} 件。新しい順に ${others.slice(0, 4).map((o) => `${o.at.slice(0, 10)} ${o.description} ${yen(-o.amount)}`).join('、')}` : `調べられる期間に、同じ${t ? '名前の相手' : '請求元'}への、ほかの出金はない`] : []),
     filed ? `この取引は、受付番号 ${filed.number} で申し出を受け付けている。状態は「${STATUS[filed.status]}」` : kinds.length ? `受け付けられる申し出: ${kinds.map((k) => `${k}（${KIND[k]}）`).join('、')}` : `申し出は受け付けられない。${why}`,
