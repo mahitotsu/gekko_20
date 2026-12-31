@@ -9,7 +9,7 @@ import { accountOf, balanceOf, linesOf, type Account } from '../lib/bank.ts';
 import { openCardsOf, remainingOf } from '../lib/cards.ts';
 import { env } from '../lib/db.ts';
 import { guide, guideText } from '../lib/guide.ts';
-import { fromResponse, toRequest, type UrlEvent, type UrlResult } from '../lib/lambda-http.ts';
+import type { UrlEvent, UrlResult } from '../lib/lambda-http.ts';
 import { approvalFact, cardFact, factsText } from '../lib/notices.ts';
 import { reportFacts } from '../lib/reports.ts';
 import { MAX_AMOUNT, TransferError, balanceAfter, banks, cancelTransfer, getTransfer, payeesOf, phoneActive, prepareTransfer, rememberPayee, sendOut, settleOutgoing, transferFacts, type Bank, type Payee, type Transfer, type TransferStatus } from '../lib/transfers.ts';
@@ -22,6 +22,7 @@ import { brand } from '../lib/brand.ts';
 import { iconUrl } from '../lib/look.ts';
 import { HELD_TEXT, heldOf } from '../lib/payments.ts';
 import { registerScreens } from '../lib/screen.ts';
+import { serveMcp } from '../lib/serve-mcp.ts';
 import { screens } from './screens.ts';
 
 const issuer = env('ISSUER').replace(/\/$/, '');
@@ -368,7 +369,5 @@ export const handler = async (event: UrlEvent): Promise<UrlResult> => {
     console.warn('token rejected', (e as Error).message);
     return deny();
   }
-  const res = await mcp.fetch(toRequest(event), { authInfo: { token, clientId, scopes: ['bank'], expiresAt: exp, extra: { sub } } });
-  console.log(JSON.stringify({ method: event.headers['mcp-method'], version: event.headers['mcp-protocol-version'], ua: event.headers['user-agent'], status: res.status }));
-  return fromResponse(res);
+  return serveMcp(mcp, event, brand().name, { authInfo: { token, clientId, scopes: ['bank'], expiresAt: exp, extra: { sub } } });
 };

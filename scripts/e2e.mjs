@@ -35,6 +35,9 @@ async function rpc(url, token, method, params = {}, version = '2025-11-25', capa
   return { status: res.status, headers: res.headers, body };
 }
 
+/** 公開中のツールとして保存した定義と、本当に公開中の定義が同じか。違えば、npm run tools -- --save を忘れている */
+const samePublished = async (file, tools) => assert.deepEqual(JSON.parse(JSON.stringify(tools).replace(/\.[0-9a-f]{10}\.html/g, '.html')), JSON.parse(await readFile(new URL(`../apps/${file}`, import.meta.url), 'utf8')), `${file} が公開中の定義と違う`);
+
 // 1. 未ログインの応答と、認証サーバーの案内
 const anon = await rpc(MCP, undefined, 'tools/list');
 assert.equal(anon.status, 401);
@@ -151,6 +154,7 @@ try {
   for (const v of ['2025-11-25', '2026-07-28']) {
     const l = await rpc(MCP, token, 'tools/list', {}, v);
     assert.equal(l.status, 200, JSON.stringify(l.body));
+    if (v === '2026-07-28') await samePublished('bank/published-tools.gekko.json', l.body.result.tools);
     const tools = Object.fromEntries(l.body.result.tools.map((t) => [t.name, t]));
     assert.deepEqual(Object.keys(tools).sort(), ['ask_ai_card', 'ask_transfer', 'cancel_ai_card', 'cancel_payment', 'cancel_report', 'cancel_transfer', 'change_card', 'close_ai_card', 'find_payees', 'get_account_number', 'get_ai_card', 'get_balance', 'get_card_state', 'get_payment_state', 'get_receiving_account', 'get_report_state', 'get_reports', 'get_transfer', 'issue_card_number', 'list_transactions', 'look_up_transaction', 'open_case', 'prepare_ai_card', 'prepare_card_resume', 'prepare_report', 'prepare_transfer', 'read_guide', 'read_transactions', 'stop_ai_card', 'submit_report', 'withdraw_report']);
     for (const n of ['read_guide', 'read_transactions', 'find_payees', 'get_receiving_account', 'ask_transfer', 'ask_ai_card', 'stop_ai_card', 'close_ai_card', 'look_up_transaction', 'withdraw_report']) assert.equal(tools[n]._meta?.ui, undefined);
@@ -430,6 +434,7 @@ try {
   // お店の画面が、支払いのツールに付いて届くか
   {
     const tools = (await rpc(SHOP, undefined, 'tools/list')).body.result.tools, uri = tools.find((t) => t.name === 'pay_order')._meta.ui.resourceUri;
+    await samePublished('shop/published-tools.json', tools);
     const page = (await rpc(SHOP, undefined, 'resources/read', { uri })).body.result.contents[0];
     assert.match(uri, /^ui:\/\/kokage\/order\.[0-9a-f]{10}\.html$/); assert.match(page.text, /こかげマーケット（ダミー）/);
     assert.equal(page._meta.ui.domain, `${createHash('sha256').update(SHOP).digest('hex').slice(0, 32)}.claudemcpcontent.com`);
@@ -581,6 +586,7 @@ try {
   const callU = async (name, args) => (await rpc(UMINEKO.MCP, tokenU, 'tools/call', { name, arguments: args })).body.result;
   const balanceU = async () => (await callU('get_balance', {})).structuredContent.balance;
   const toolsU = (await rpc(UMINEKO.MCP, tokenU, 'tools/list')).body.result.tools;
+  await samePublished('bank/published-tools.umineko.json', toolsU);
   const pageU = (await rpc(UMINEKO.MCP, tokenU, 'resources/read', { uri: toolsU.find((t) => t.name === 'get_balance')._meta.ui.resourceUri })).body.result.contents[0];
   assert.match(pageU.text, /うみねこ銀行（ダミー）/); assert.doesNotMatch(pageU.text, /ゲッコー銀行/);
   assert.equal(pageU._meta.ui.domain, `${createHash('sha256').update(UMINEKO.MCP).digest('hex').slice(0, 32)}.claudemcpcontent.com`);

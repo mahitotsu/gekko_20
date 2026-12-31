@@ -2,9 +2,10 @@
 import { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { fromResponse, toRequest, type UrlEvent, type UrlResult } from '../../bank/src/lib/lambda-http.ts';
+import type { UrlEvent, UrlResult } from '../../bank/src/lib/lambda-http.ts';
 import { env } from '../../bank/src/lib/db.ts';
 import { registerScreens, screen } from '../../bank/src/lib/screen.ts';
+import { serveMcp } from '../../bank/src/lib/serve-mcp.ts';
 import orderHtml from '../../bank-ui/dist/order.html';
 import icon from '../dist/icon.txt';
 import { MARKET, PRODUCTS, SHOPS, shopName } from './catalog.ts';
@@ -105,7 +106,7 @@ const json = (body: unknown, statusCode = 200, cache = 'no-store'): UrlResult =>
 export const handler = async (event: UrlEvent): Promise<UrlResult> => {
   const path = event.rawPath, method = event.requestContext.http.method;
   try {
-    if (path === '/mcp') return await fromResponse(await mcp.fetch(toRequest(event)));
+    if (path === '/mcp') return await serveMcp(mcp, event, MARKET);
     if (method === 'GET' && path === '/.well-known/jwks.json') return json(await publicKeys(), 200, 'public, max-age=300');
     if (method === 'GET' && path === '/') {
       return { statusCode: 200, isBase64Encoded: false, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: `${MARKET}\n\n技術検証用の、実在しないお店です。Claude のコネクタからだけ使います。何も届かず、実際のお金も動きません。` };
