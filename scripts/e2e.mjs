@@ -339,8 +339,8 @@ try {
   const url2 = (await state(t2.id)).approveUrl;
   const [tab] = await Promise.all([opener.waitForEvent('popup'), opener.evaluate((u) => { window.open(u, '_blank'); }, url2)]);
   const closed = tab.waitForEvent('close');
-  await tab.getByRole('button', { name: '承認せずに閉じる' }).click();
-  await closed;
+  // 押した返事より先にタブが閉じることがある。押せたかは、閉じたことで確かめる
+  await Promise.all([closed, tab.getByRole('button', { name: '承認せずに閉じる' }).click().catch((e) => { if (!tab.isClosed()) throw e; })]);
   assert.equal((await state(t2.id)).status, 'PENDING');
   assert.equal((await call(token, 'cancel_transfer', { id: t2.id })).structuredContent.status, 'CANCELLED');
   assert.equal((await fetch(url2)).status, 409);
